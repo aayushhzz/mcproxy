@@ -190,6 +190,76 @@ impl PolicyEngine {
             eval_us: started.elapsed().as_micros() as u64,
         }
     }
+
+    /// Whether `tools/list` should expose `tool_name` to `agent_id` (FR-POL-6).
+    /// Returns true if at least one `allow` or `approve` rule matches `(agent_id, tool_name)`
+    /// (ignoring arg constraints) and no unconditional `deny` rule matches.
+    pub fn can_list_tool(&self, agent_id: &str, tool_name: &str) -> bool {
+        let mut has_allow_or_approve = false;
+        for rule in &self.rules {
+            if !agent_matches(&rule.agents, agent_id) || !tool_matches(&rule.tools, tool_name) {
+                continue;
+            }
+            match rule.effect {
+                Effect::Deny if rule.args.is_empty() && rule.when.is_none() => return false,
+                Effect::Allow | Effect::Approve => has_allow_or_approve = true,
+                Effect::Deny => {}
+            }
+        }
+        has_allow_or_approve
+    }
+
+    /// Resolve effective risk class for a tool using config + backend annotations (FR-POL-5).
+    pub fn risk_class_for(&self, tool_name: &str, annotations: Option<&Value>) -> RiskClass {
+        effective_risk_class(self.tool_risks.get(tool_name).copied(), annotations)
+    }
+}
+
+/// Validate `tools/call` arguments against a tool's `inputSchema` (JSON Schema draft 2020-12, FR-POL-4).
+/// Fails closed if the schema itself is invalid.
+pub fn validate_tool_args(schema: &Value, args: &Value) -> Result<(), String> {
+    let validator = jsonschema::draft202012::new(schema)
+        .map_err(|e| format!("invalid tool inputSchema: {e}"))?;
+    validator
+        .validate(args)
+        .map_err(|e| format!("schema_invalid_args: {e}"))
+}
+
+fn risk_rank(r: RiskClass) -> u8 {
+    match r {
+        RiskClass::Read => 0,
+        RiskClass::Write => 1,
+        RiskClass::Egress => 2,
+        RiskClass::Delete => 3,
+        RiskClass::Exec => 4,
+        RiskClass::Financial => 5,
+    }
+}
+
+fn tighten_risk(current: RiskClass, candidate: RiskClass) -> RiskClass {
+    if risk_rank(candidate) > risk_rank(current) {
+        candidate
+    } else {
+        current
+    }
+}
+
+/// Compute effective risk class from optional config override and backend annotations (FR-POL-5).
+/// Unclassified tools default to `Exec`. Backend hints can only tighten, never lower, a risk class.
+pub fn effective_risk_class(
+    configured: Option<RiskClass>,
+    annotations: Option<&Value>,
+) -> RiskClass {
+    let mut risk = configured.unwrap_or(RiskClass::Exec);
+    if let Some(ann) = annotations {
+        if ann.get("openWorldHint").and_then(Value::as_bool) == Some(true) {
+            risk = tighten_risk(risk, RiskClass::Egress);
+        }
+        if ann.get("destructiveHint").and_then(Value::as_bool) == Some(true) {
+            risk = tighten_risk(risk, RiskClass::Delete);
+        }
+    }
+    risk
 }
 
 fn compile_constraint(

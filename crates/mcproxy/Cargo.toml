@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 humantime-serde = "1"
+jsonschema = { version = "0.29", default-features = false }
 percent-encoding = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

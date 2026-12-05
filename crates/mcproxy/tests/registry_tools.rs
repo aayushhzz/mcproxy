@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use mcproxy::backend::{BackendRegistry, namespace_tool, split_namespaced_tool};
 use mcproxy::config::{
-    BackendConfig, BackendCredentials, BackendTransport, Config, IngressConfig, PinMode,
-    ScanConfig, StdioIngressConfig, StdioTransportConfig, TrustLevel,
+    BackendConfig, BackendCredentials, BackendTransport, Config, Effect, IngressConfig, PinMode,
+    RuleConfig, ScanConfig, StdioIngressConfig, StdioTransportConfig, TrustLevel,
 };
 use mcproxy::jsonrpc::{self, Message, Request, RequestId, ResponsePayload, codes};
 use mcproxy::transport::stdio::StdioServer;
@@ -54,6 +54,14 @@ fn config_with_backends(backends: Vec<BackendConfig>) -> Config {
             }),
         },
         backends,
+        rules: vec![RuleConfig {
+            id: "allow-test-agent".into(),
+            agents: vec!["test-agent".into()],
+            tools: vec!["*".into()],
+            effect: Effect::Allow,
+            args: BTreeMap::new(),
+            when: None,
+        }],
         ..Config::default()
     }
 }

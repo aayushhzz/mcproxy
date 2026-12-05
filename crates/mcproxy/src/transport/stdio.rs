@@ -16,6 +16,7 @@ use crate::config::{Config, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
 };
+use crate::policy::{PolicyCompileError, PolicyEngine, validate_tool_args};
 use crate::transport::TransportError;
 
 /// Supported MCP protocol versions (highest preference first, FR-PROTO-1).
@@ -198,10 +199,21 @@ impl StdioBackendClient {
     }
 }
 
+/// Errors encountered when initializing `StdioServer`.
+#[derive(Debug, thiserror::Error)]
+pub enum StdioInitError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error(transparent)]
+    Policy(#[from] PolicyCompileError),
+}
+
 struct ServerState {
     config: Config,
     principal: Principal,
     registry: Arc<BackendRegistry>,
+    policy: PolicyEngine,
+    tool_schemas: Mutex<HashMap<String, Value>>,
     in_flight: Mutex<HashMap<RequestId, (Arc<StdioBackendClient>, RequestId)>>,
 }
 
@@ -211,15 +223,29 @@ pub struct StdioServer {
 }
 
 impl StdioServer {
-    /// Resolve the stdio principal from config and start all configured backends.
-    pub async fn new(config: Config) -> Result<Self, AuthError> {
+    /// Resolve the stdio principal from config, compile policy, and start all configured backends.
+    pub async fn new(config: Config) -> Result<Self, StdioInitError> {
         let principal = Principal::from_stdio_config(&config)?;
+        let policy = PolicyEngine::from_config(&config)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
+
+        let mut schemas = HashMap::new();
+        for tool in registry.list_all_tools(&config.server.tool_separator).await {
+            if let (Some(name), Some(schema)) = (
+                tool.get("name").and_then(Value::as_str),
+                tool.get("inputSchema"),
+            ) {
+                schemas.insert(name.to_string(), schema.clone());
+            }
+        }
+
         Ok(Self {
             state: Arc::new(ServerState {
                 config,
                 principal,
                 registry,
+                policy,
+                tool_schemas: Mutex::new(schemas),
                 in_flight: Mutex::new(HashMap::new()),
             }),
         })
@@ -423,6 +449,27 @@ async fn handle_tools_list(state: &ServerState, req: Request) -> Response {
         .list_all_tools(&state.config.server.tool_separator)
         .await;
 
+    {
+        let mut schemas = state.tool_schemas.lock().await;
+        for tool in &all {
+            if let (Some(name), Some(schema)) = (
+                tool.get("name").and_then(Value::as_str),
+                tool.get("inputSchema"),
+            ) {
+                schemas.insert(name.to_string(), schema.clone());
+            }
+        }
+    }
+
+    let filtered: Vec<Value> = all
+        .into_iter()
+        .filter(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| state.policy.can_list_tool(&state.principal.agent_id, name))
+        })
+        .collect();
+
     let offset = req
         .params
         .as_ref()
@@ -432,10 +479,10 @@ async fn handle_tools_list(state: &ServerState, req: Request) -> Response {
         .unwrap_or(0);
 
     let max_page = state.config.server.max_page.max(1);
-    let start = offset.min(all.len());
-    let end = (start + max_page).min(all.len());
-    let mut result = json!({ "tools": &all[start..end] });
-    if end < all.len() {
+    let start = offset.min(filtered.len());
+    let end = (start + max_page).min(filtered.len());
+    let mut result = json!({ "tools": &filtered[start..end] });
+    if end < filtered.len() {
         result["nextCursor"] = Value::String(end.to_string());
     }
     Response::ok(req.id, result)
@@ -484,6 +531,21 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
             ),
         );
     };
+
+    // Validate arguments against the tool's inputSchema before calling backend (FR-POL-4).
+    let schema = state.tool_schemas.lock().await.get(&namespaced).cloned();
+    if let Some(schema) = schema {
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if let Err(msg) = validate_tool_args(&schema, &args) {
+            return Response::error(
+                Some(client_id),
+                ErrorObject::new(codes::INVALID_PARAMS, msg, None),
+            );
+        }
+    }
 
     let Some(backend_client) = state
         .registry
