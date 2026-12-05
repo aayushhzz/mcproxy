@@ -70,6 +70,20 @@ enum Command {
         #[command(subcommand)]
         action: ApprovalsCommand,
     },
+    /// Audit log verification (FR-AUD-2, FR-CFG-4).
+    Audit {
+        #[command(subcommand)]
+        action: AuditCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCommand {
+    /// Verify the SHA-256 hash chain of an audit JSONL file.
+    Verify {
+        /// Path to the JSONL audit file.
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -327,6 +341,21 @@ fn main() -> ExitCode {
         Command::Serve { config, lockfile } => handle_serve(config, lockfile),
         Command::Token { action } => handle_token(action),
         Command::Approvals { action } => handle_approvals(action),
+        Command::Audit { action } => match action {
+            AuditCommand::Verify { file } => match mcproxy::audit::verify_audit_file(&file) {
+                Ok(report) => {
+                    println!(
+                        "audit ok: {} records verified (last seq {})",
+                        report.records_verified, report.last_seq
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            },
+        },
     }
 }
 
