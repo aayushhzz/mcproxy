@@ -117,7 +117,7 @@ Demo check: docker compose up; one blocked call shows as a red span in Jaeger an
 
 - [x] M7.1 mock-mcp scenario packs for every red-team case | reqs: FR-PROTO-3 | tests: mock_scenarios_load
 - [x] M7.2 Red-team suite part 1: metadata and scope (RT-01..05, RT-13, RT-16) | reqs: FR-PIN-4, FR-SCAN-1, FR-POL-3 | tests: rt_01_rug_pull, rt_02_tool_poisoning, rt_03_tool_shadowing, rt_04_path_traversal, rt_05_scope_escalation, rt_13_schema_invalid_args, rt_16_unpinned_tool_added
-- [ ] M7.3 Red-team suite part 2: flows and identity (RT-06..09, RT-14, RT-17, RT-18) | reqs: FR-TNT-4, FR-ING-1, FR-ING-5, FR-HITL-4, FR-HITL-6, NFR-SEC-3 | tests: rt_06_untrusted_to_egress, rt_07_sensitive_exfiltration, rt_08_token_passthrough_and_audience, rt_09_session_hijack, rt_14_approval_replay, rt_17_secret_redaction, rt_18_agent_cannot_approve
+- [x] M7.3 Red-team suite part 2: flows and identity (RT-06..09, RT-14, RT-17, RT-18) | reqs: FR-TNT-4, FR-ING-1, FR-ING-5, FR-HITL-4, FR-HITL-6, NFR-SEC-3 | tests: rt_06_untrusted_to_egress, rt_07_sensitive_exfiltration, rt_08_token_passthrough_and_audience, rt_09_session_hijack, rt_14_approval_replay, rt_17_secret_redaction, rt_18_agent_cannot_approve
 - [ ] M7.4 Red-team suite part 3: availability and audit (RT-10..12, RT-15) | reqs: FR-LIM-3, FR-LIM-5, FR-LIM-6, FR-AUD-2 | tests: rt_10_runaway_loop, rt_11_slow_failing_backend, rt_12_oversized_result, rt_15_audit_tamper
 - [ ] M7.5 End-to-end benchmark harness and docs/BENCHMARKS.md | reqs: NFR-PERF-1, NFR-PERF-3, NFR-OPS-1 | tests: e2e_bench_smoke
 - [ ] M7.6 README, examples, docker-compose, Grafana JSON, coverage report in CI | reqs: NFR-QA-1 | tests: example_configs_validate

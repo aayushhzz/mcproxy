@@ -40,9 +40,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M6.5 Atomic hot reload (`policy::ReloadablePolicy`, keeping old config on bad reload), `HttpServer::serve_with_graceful_shutdown` (draining in-flight calls up to 10s), and `fail_closed_decision` across auth/pin/policy/audit; tests `reload_swaps_policy_atomically`, `bad_reload_keeps_old_config`, `graceful_shutdown_drains`, `internal_error_fails_closed` red then green; checks.sh green.
 - M7.1 Added 8 JSON red-team scenario packs under `crates/mock-mcp/scenarios/`; test `mock_scenarios_load` green; checks.sh green.
 - M7.2 Wired `AuditSink` into `StdioServer::with_lockfile_and_audit` and implemented Red-team suite part 1 in `crates/mcproxy/tests/redteam.rs` (`rt_01_rug_pull`, `rt_02_tool_poisoning`, `rt_03_tool_shadowing`, `rt_04_path_traversal`, `rt_05_scope_escalation`, `rt_13_schema_invalid_args`, `rt_16_unpinned_tool_added`); checks.sh green.
+- M7.3 Implemented Red-team suite part 2 in `crates/mcproxy/tests/redteam.rs` (`rt_06_untrusted_to_egress`, `rt_07_sensitive_exfiltration`, `rt_08_token_passthrough_and_audience`, `rt_09_session_hijack`, `rt_14_approval_replay`, `rt_17_secret_redaction`, `rt_18_agent_cannot_approve`); checks.sh green.
 
 ## current
-- next: M7.3 (M0.1 is manual, left for a human)
+- next: M7.4 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -59,4 +60,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M7.2: red-team suite part 1 (RT-01..05, RT-13, RT-16)
+- unit M7.3: red-team suite part 2 (RT-06..09, RT-14, RT-17, RT-18)
