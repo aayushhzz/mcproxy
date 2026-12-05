@@ -5,6 +5,7 @@ pub mod auth;
 pub mod backend;
 pub mod config;
 pub mod jsonrpc;
+pub mod pin;
 pub mod policy;
 pub mod transport;
 
