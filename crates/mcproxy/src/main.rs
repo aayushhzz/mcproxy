@@ -2,10 +2,14 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use mcproxy::backend::{BackendRegistry, namespace_tool};
+use mcproxy::pin::{Lockfile, canonical_tool_metadata, diff_tool_metadata, pin_hash};
 use mcproxy::policy::{EvalContext, PolicyEngine};
-use serde_json::Value;
+use mcproxy::scan::{has_high_finding, scan_tool_metadata};
+use serde_json::{Value, json};
 use tokio::io::BufReader;
 
 #[derive(Parser)]
@@ -32,11 +36,19 @@ enum Command {
         /// Path to the TOML configuration file.
         #[arg(long)]
         config: PathBuf,
+        /// Optional path to mcproxy.lock.
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
     },
     /// Policy inspection commands.
     Policy {
         #[command(subcommand)]
         action: PolicyCommand,
+    },
+    /// Tool schema pin management (FR-PIN-7).
+    Pins {
+        #[command(subcommand)]
+        action: PinsCommand,
     },
 }
 
@@ -62,6 +74,67 @@ enum PolicyCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum PinsCommand {
+    /// List all approved pins in the lockfile.
+    List {
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+    },
+    /// Compare live backend tool metadata against the lockfile and show field-level diffs.
+    Diff {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+    },
+    /// Scan and approve a single backend tool into the lockfile.
+    Approve {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+        /// Required when metadata scanning reports any high-severity finding.
+        #[arg(long, default_value_t = false)]
+        yes: bool,
+        /// Operator identity recorded in `approved_by`.
+        #[arg(long, default_value = "operator")]
+        by: String,
+        backend: String,
+        tool: String,
+    },
+    /// Scan and approve all tools on a backend into the lockfile.
+    #[command(name = "approve-all")]
+    ApproveAll {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+        /// Required when metadata scanning reports any high-severity finding.
+        #[arg(long, default_value_t = false)]
+        yes: bool,
+        /// Operator identity recorded in `approved_by`.
+        #[arg(long, default_value = "operator")]
+        by: String,
+        backend: String,
+    },
+    /// Revoke an approved pin from the lockfile.
+    Revoke {
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+        backend: String,
+        tool: String,
+    },
+}
+
+fn utc_timestamp_approx() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix:{secs}")
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -77,13 +150,20 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Stdio { config } => {
+        Command::Stdio { config, lockfile } => {
             let cfg = match mcproxy::config::load_file(&config) {
                 Ok(c) => c,
                 Err(errors) => {
                     for err in errors {
                         eprintln!("{err}");
                     }
+                    return ExitCode::FAILURE;
+                }
+            };
+            let lock = match Lockfile::load_or_default(&lockfile) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{e}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -95,13 +175,14 @@ fn main() -> ExitCode {
                 }
             };
             rt.block_on(async move {
-                let server = match mcproxy::transport::stdio::StdioServer::new(cfg).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return ExitCode::FAILURE;
-                    }
-                };
+                let server =
+                    match mcproxy::transport::stdio::StdioServer::with_lockfile(cfg, lock).await {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
                 let stdin = BufReader::new(tokio::io::stdin());
                 let stdout = tokio::io::stdout();
                 if let Err(e) = server.serve(stdin, stdout).await {
@@ -159,5 +240,258 @@ fn main() -> ExitCode {
                 }
             }
         },
+        Command::Pins { action } => handle_pins(action),
     }
+}
+
+fn handle_pins(action: PinsCommand) -> ExitCode {
+    match action {
+        PinsCommand::List { lockfile } => {
+            let lock = match Lockfile::load_or_default(&lockfile) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut rows = Vec::new();
+            for (backend, tools) in &lock.pins {
+                for (tool, entry) in tools {
+                    rows.push(json!({
+                        "backend": backend,
+                        "tool": tool,
+                        "hash": entry.hash,
+                        "approved_by": entry.approved_by,
+                        "approved_at": entry.approved_at,
+                    }));
+                }
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
+            );
+            ExitCode::SUCCESS
+        }
+        PinsCommand::Revoke {
+            lockfile,
+            backend,
+            tool,
+        } => {
+            let mut lock = match Lockfile::load_file(&lockfile) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if lock.revoke(&backend, &tool).is_none() {
+                eprintln!("no pin found for {backend} {tool}");
+                return ExitCode::FAILURE;
+            }
+            if let Err(e) = lock.save_file(&lockfile) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+            println!("revoked pin for {backend}/{tool}");
+            ExitCode::SUCCESS
+        }
+        PinsCommand::Diff { config, lockfile } => {
+            let cfg = match mcproxy::config::load_file(&config) {
+                Ok(c) => c,
+                Err(errors) => {
+                    for err in errors {
+                        eprintln!("{err}");
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+            let lock = match Lockfile::load_or_default(&lockfile) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let rt = match tokio::runtime::Runtime::new() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("failed to start runtime: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            rt.block_on(async move {
+                let registry = BackendRegistry::start(&cfg.backends).await;
+                let mut entries = Vec::new();
+                for (backend_id, handle) in registry.iter() {
+                    if handle.client.is_none() {
+                        continue;
+                    }
+                    let live_tools = registry.list_backend_tools(backend_id).await;
+                    for raw_tool in live_tools {
+                        let Some(name) = raw_tool.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let live_canon = canonical_tool_metadata(&raw_tool);
+                        let live_hash = pin_hash(&live_canon);
+                        match lock.get(backend_id, name) {
+                            None => {
+                                entries.push(json!({
+                                    "backend": backend_id,
+                                    "tool": name,
+                                    "status": "unpinned",
+                                    "live_hash": live_hash,
+                                    "diff": [],
+                                }));
+                            }
+                            Some(pin) if pin.hash == live_hash => {
+                                entries.push(json!({
+                                    "backend": backend_id,
+                                    "tool": name,
+                                    "status": "matched",
+                                    "hash": pin.hash,
+                                    "diff": [],
+                                }));
+                            }
+                            Some(pin) => {
+                                let pinned_val = pin
+                                    .metadata_value()
+                                    .unwrap_or_else(|_| Value::Object(Default::default()));
+                                let diff = diff_tool_metadata(&pinned_val, &live_canon);
+                                entries.push(json!({
+                                    "backend": backend_id,
+                                    "tool": name,
+                                    "status": "drifted",
+                                    "expected_hash": pin.hash,
+                                    "live_hash": live_hash,
+                                    "diff": diff,
+                                }));
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".into())
+                );
+                ExitCode::SUCCESS
+            })
+        }
+        PinsCommand::Approve {
+            config,
+            lockfile,
+            yes,
+            by,
+            backend,
+            tool,
+        } => approve_pins(config, lockfile, yes, by, backend, Some(tool)),
+        PinsCommand::ApproveAll {
+            config,
+            lockfile,
+            yes,
+            by,
+            backend,
+        } => approve_pins(config, lockfile, yes, by, backend, None),
+    }
+}
+
+fn approve_pins(
+    config: PathBuf,
+    lockfile: PathBuf,
+    yes: bool,
+    by: String,
+    backend: String,
+    single_tool: Option<String>,
+) -> ExitCode {
+    let cfg = match mcproxy::config::load_file(&config) {
+        Ok(c) => c,
+        Err(errors) => {
+            for err in errors {
+                eprintln!("{err}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut lock = match Lockfile::load_or_default(&lockfile) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    rt.block_on(async move {
+        let registry = BackendRegistry::start(&cfg.backends).await;
+        let Some(handle) = registry.get(&backend) else {
+            eprintln!("unknown backend: {backend}");
+            return ExitCode::FAILURE;
+        };
+        if handle.client.is_none() {
+            eprintln!("backend '{backend}' failed to start");
+            return ExitCode::FAILURE;
+        }
+
+        // Collect all other namespaced tool names for cross-tool shadowing detection.
+        let mut all_names = Vec::new();
+        for (bid, h) in registry.iter() {
+            if h.client.is_some() {
+                for t in registry.list_backend_tools(bid).await {
+                    if let Some(n) = t.get("name").and_then(Value::as_str)
+                        && let Ok(ns) = namespace_tool(bid, n, &cfg.server.tool_separator)
+                    {
+                        all_names.push(ns);
+                    }
+                }
+            }
+        }
+
+        let live_tools = registry.list_backend_tools(&backend).await;
+        let targets: Vec<Value> = match &single_tool {
+            Some(want) => live_tools
+                .into_iter()
+                .filter(|t| t.get("name").and_then(Value::as_str) == Some(want.as_str()))
+                .collect(),
+            None => live_tools,
+        };
+
+        if targets.is_empty() {
+            eprintln!("no matching tool found on backend '{backend}'");
+            return ExitCode::FAILURE;
+        }
+
+        let now = utc_timestamp_approx();
+        for raw_tool in &targets {
+            let name = raw_tool
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let findings = scan_tool_metadata(raw_tool, &handle.config.scan, &all_names);
+            if !findings.is_empty() {
+                eprintln!(
+                    "scan findings for {backend}/{name}: {}",
+                    serde_json::to_string(&findings).unwrap_or_default()
+                );
+            }
+            if has_high_finding(&findings) && !yes {
+                eprintln!(
+                    "refusing to approve {backend}/{name}: high-severity scan findings require --yes"
+                );
+                return ExitCode::FAILURE;
+            }
+            let entry = lock.approve(&backend, name, raw_tool, &by, &now);
+            println!("approved {backend}/{name} {}", entry.hash);
+        }
+
+        if let Err(e) = lock.save_file(&lockfile) {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+        ExitCode::SUCCESS
+    })
 }

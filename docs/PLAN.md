@@ -76,7 +76,7 @@ Demo check: `mcproxy policy explain` shows `default_deny` for traversal and the 
 - [x] M3.2 mcproxy.lock and pin modes locked/tofu/audit | reqs: FR-PIN-2, FR-PIN-3, FR-PIN-6 | tests: lockfile_roundtrip, tofu_pins_first_sighting, locked_hides_unpinned_tool
 - [x] M3.3 Drift enforcement, serve pinned metadata, list_changed re-check | reqs: FR-PIN-4, FR-PIN-5, FR-PIN-8, FR-BE-6 | tests: drift_hides_tool_and_rejects_call, host_sees_pinned_metadata, list_changed_triggers_recheck
 - [x] M3.4 Metadata scanner rules and block_on threshold | reqs: FR-SCAN-1, FR-SCAN-2 | tests: scan_flags_instruction_phrases, scan_flags_hidden_unicode, scan_flags_tool_shadowing, scan_block_on_threshold
-- [ ] M3.5 pins CLI: list, diff, approve (with --yes on high findings), revoke | reqs: FR-PIN-7 | tests: pins_approve_requires_yes_on_high, pins_diff_shows_field_changes
+- [x] M3.5 pins CLI: list, diff, approve (with --yes on high findings), revoke | reqs: FR-PIN-7 | tests: pins_approve_requires_yes_on_high, pins_diff_shows_field_changes
 
 Demo check: flip a mock tool's description; the host's tool list drops it and the audit shows `schema_drift`.
 
