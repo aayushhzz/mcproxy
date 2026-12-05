@@ -1,4 +1,5 @@
 //! mcproxy: scoped MCP security and observability proxy. See docs/SPEC.md.
+#![forbid(unsafe_code)]
 
 /// Crate version, exposed for `mcproxy --version` and audit records.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
