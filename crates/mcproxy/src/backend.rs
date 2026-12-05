@@ -1,17 +1,72 @@
-//! Backend registry, startup isolation, namespacing, and pagination (FR-BE-1, FR-BE-2, FR-BE-4, FR-BE-5, FR-PROTO-6).
+//! Backend registry, startup isolation, namespacing, and pagination (FR-BE-1..FR-BE-5, FR-PROTO-6).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::sync::broadcast;
 
 use crate::config::{BackendConfig, BackendTransport};
-use crate::jsonrpc::ResponsePayload;
+use crate::jsonrpc::{Notification, RequestId, Response, ResponsePayload};
 use crate::transport::TransportError;
+use crate::transport::http::{BackendCredentialProvider, HttpBackendClient};
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, StdioBackendClient};
 
 const MAX_CURSOR_PAGES: usize = 1000;
+
+/// Unified async client for either a stdio child or Streamable HTTP backend.
+#[derive(Clone)]
+pub enum BackendClient {
+    Stdio(Arc<StdioBackendClient>),
+    Http(Arc<HttpBackendClient>),
+}
+
+impl BackendClient {
+    pub fn next_request_id(&self) -> RequestId {
+        match self {
+            Self::Stdio(c) => c.next_request_id(),
+            Self::Http(c) => c.next_request_id(),
+        }
+    }
+
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Response, TransportError> {
+        match self {
+            Self::Stdio(c) => c.request(method, params).await,
+            Self::Http(c) => c.request(method, params).await,
+        }
+    }
+
+    pub async fn request_with_id(
+        &self,
+        id: RequestId,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Response, TransportError> {
+        match self {
+            Self::Stdio(c) => c.request_with_id(id, method, params).await,
+            Self::Http(c) => c.request_with_id(id, method, params).await,
+        }
+    }
+
+    pub async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), TransportError> {
+        match self {
+            Self::Stdio(c) => c.notify(method, params).await,
+            Self::Http(c) => c.notify(method, params).await,
+        }
+    }
+
+    pub fn subscribe_notifications(&self) -> Option<broadcast::Receiver<Notification>> {
+        match self {
+            Self::Stdio(c) => Some(c.subscribe_notifications()),
+            Self::Http(_) => None,
+        }
+    }
+}
 
 /// Errors when building a namespaced tool identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -79,7 +134,7 @@ pub enum BackendStatus {
 /// A managed backend entry in the registry.
 pub struct BackendHandle {
     pub config: BackendConfig,
-    pub client: Option<Arc<StdioBackendClient>>,
+    pub client: Option<BackendClient>,
     pub status: BackendStatus,
 }
 
@@ -95,7 +150,7 @@ impl BackendRegistry {
 
         for cfg in configs {
             let (client, status) = match start_one(cfg).await {
-                Ok(c) => (Some(Arc::new(c)), BackendStatus::Healthy),
+                Ok(c) => (Some(c), BackendStatus::Healthy),
                 Err(e) => (None, BackendStatus::Failed(e.to_string())),
             };
             backends.insert(
@@ -185,7 +240,7 @@ impl BackendRegistry {
     }
 }
 
-async fn fetch_backend_tools(client: &StdioBackendClient) -> Vec<Value> {
+async fn fetch_backend_tools(client: &BackendClient) -> Vec<Value> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
 
@@ -209,15 +264,18 @@ async fn fetch_backend_tools(client: &StdioBackendClient) -> Vec<Value> {
     out
 }
 
-async fn start_one(cfg: &BackendConfig) -> Result<StdioBackendClient, TransportError> {
+async fn start_one(cfg: &BackendConfig) -> Result<BackendClient, TransportError> {
     match &cfg.transport {
         BackendTransport::Stdio(stdio_cfg) => {
             let client = StdioBackendClient::connect(stdio_cfg).await?;
             client.initialize(SUPPORTED_PROTOCOL_VERSIONS[0]).await?;
-            Ok(client)
+            Ok(BackendClient::Stdio(Arc::new(client)))
         }
-        BackendTransport::Http(_) => Err(TransportError::Unsupported(
-            "HTTP backend transport is not yet implemented".into(),
-        )),
+        BackendTransport::Http(http_cfg) => {
+            let creds = BackendCredentialProvider::from_config(&cfg.credentials)?;
+            let client = HttpBackendClient::new(http_cfg.url.clone(), creds);
+            client.initialize(SUPPORTED_PROTOCOL_VERSIONS[0]).await?;
+            Ok(BackendClient::Http(Arc::new(client)))
+        }
     }
 }

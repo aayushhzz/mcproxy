@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::auth::{AuthError, Principal};
-use crate::backend::{BackendRegistry, namespace_tool, split_namespaced_tool};
+use crate::backend::{BackendClient, BackendRegistry, namespace_tool, split_namespaced_tool};
 use crate::config::{Config, PinMode, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
@@ -219,7 +219,7 @@ struct ServerState {
     lockfile: Mutex<Lockfile>,
     live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
     visible_snapshot: Mutex<Vec<Value>>,
-    in_flight: Mutex<HashMap<RequestId, (Arc<StdioBackendClient>, RequestId)>>,
+    in_flight: Mutex<HashMap<RequestId, (BackendClient, RequestId)>>,
 }
 
 /// Client-facing stdio MCP proxy server (FR-PROTO-1, FR-PROTO-2, FR-PROTO-5, FR-ING-4).
@@ -303,8 +303,9 @@ impl StdioServer {
         // Forward `notifications/progress` and handle `notifications/tools/list_changed` (FR-BE-6).
         let mut notif_tasks = Vec::new();
         for (backend_id, handle) in self.state.registry.iter() {
-            if let Some(client) = &handle.client {
-                let mut rx = client.subscribe_notifications();
+            if let Some(client) = &handle.client
+                && let Some(mut rx) = client.subscribe_notifications()
+            {
                 let tx = writer_tx.clone();
                 let state = Arc::clone(&self.state);
                 let bid = backend_id.clone();
@@ -623,7 +624,7 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
             ),
         );
     };
-    let Some(backend_client) = handle.client.as_ref().map(Arc::clone) else {
+    let Some(backend_client) = handle.client.clone() else {
         return Response::error(
             Some(client_id),
             ErrorObject::new(
@@ -757,7 +758,7 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
 
     state.in_flight.lock().await.insert(
         client_id.clone(),
-        (Arc::clone(&backend_client), backend_req_id.clone()),
+        (backend_client.clone(), backend_req_id.clone()),
     );
 
     let resp = backend_client

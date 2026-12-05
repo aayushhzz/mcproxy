@@ -1,7 +1,9 @@
-//! Streamable HTTP client front with JWT auth and RFC 9728 metadata (FR-PROTO-2, FR-ING-*).
+//! Streamable HTTP client front, HTTP backend client, and backend credentials (FR-PROTO-2, FR-PROTO-3, FR-ING-*, FR-BE-3).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -10,14 +12,21 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response as HttpResponse};
 use axum::routing::{get, post};
 use rand::Rng;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::auth::{AuthError, JwtValidator, Principal};
-use crate::backend::BackendRegistry;
-use crate::config::Config;
-use crate::jsonrpc::{self, ErrorObject, Message, Request, Response, ResponsePayload, codes};
-use crate::policy::{PolicyCompileError, PolicyEngine};
+use crate::backend::{BackendRegistry, namespace_tool, split_namespaced_tool};
+use crate::config::{BackendCredentials, Config, OauthClientCredentialsConfig, PinMode};
+use crate::jsonrpc::{
+    self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
+};
+use crate::pin::{Lockfile, PinCheckOutcome, check_tool_pin};
+use crate::policy::{
+    DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
+};
+use crate::transport::TransportError;
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, negotiate_protocol_version};
 
 /// Maximum allowed HTTP request body size (4 MiB per SPEC §7).
@@ -28,6 +37,241 @@ pub fn generate_session_id() -> String {
     let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
     hex::encode(bytes)
+}
+
+/// Backend credential provider (FR-BE-3: never forwards inbound Authorization tokens).
+pub enum BackendCredentialProvider {
+    None,
+    Bearer(String),
+    OAuthClientCredentials {
+        cfg: Box<OauthClientCredentialsConfig>,
+        client_secret: String,
+        cached: Mutex<Option<(String, Instant)>>,
+    },
+}
+
+#[derive(Deserialize)]
+struct OAuthTokenResponse {
+    access_token: String,
+    #[serde(default = "default_expires_in")]
+    expires_in: u64,
+}
+
+fn default_expires_in() -> u64 {
+    300
+}
+
+impl BackendCredentialProvider {
+    /// Resolve backend credentials from config (reading `*_env` variables from the process env).
+    pub fn from_config(creds: &BackendCredentials) -> Result<Self, TransportError> {
+        match creds {
+            BackendCredentials::None => Ok(Self::None),
+            BackendCredentials::BearerEnv(env_name) => {
+                let tok = std::env::var(env_name).map_err(|_| {
+                    TransportError::Unsupported(format!("missing env var {env_name}"))
+                })?;
+                Ok(Self::Bearer(tok))
+            }
+            BackendCredentials::OauthClientCredentials(oauth) => {
+                let secret = std::env::var(&oauth.client_secret_env).map_err(|_| {
+                    TransportError::Unsupported(format!(
+                        "missing env var {}",
+                        oauth.client_secret_env
+                    ))
+                })?;
+                Ok(Self::oauth_with_secret(oauth.clone(), secret))
+            }
+        }
+    }
+
+    /// Construct an OAuth client_credentials provider with an explicit secret (used in tests).
+    pub fn oauth_with_secret(cfg: OauthClientCredentialsConfig, client_secret: String) -> Self {
+        Self::OAuthClientCredentials {
+            cfg: Box::new(cfg),
+            client_secret,
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// Return the `Authorization` header value for a backend request, caching OAuth tokens until expiry.
+    pub async fn authorization_header(
+        &self,
+        http: &reqwest::Client,
+    ) -> Result<Option<String>, TransportError> {
+        match self {
+            Self::None => Ok(None),
+            Self::Bearer(tok) => Ok(Some(format!("Bearer {tok}"))),
+            Self::OAuthClientCredentials {
+                cfg,
+                client_secret,
+                cached,
+            } => {
+                let mut guard = cached.lock().await;
+                if let Some((tok, expires_at)) = guard.as_ref()
+                    && Instant::now() < *expires_at
+                {
+                    return Ok(Some(format!("Bearer {tok}")));
+                }
+
+                let mut form: Vec<(&str, String)> = vec![
+                    ("grant_type", "client_credentials".into()),
+                    ("client_id", cfg.client_id.clone()),
+                    ("client_secret", client_secret.clone()),
+                ];
+                if let Some(aud) = &cfg.audience {
+                    form.push(("audience", aud.clone()));
+                }
+                if !cfg.scopes.is_empty() {
+                    form.push(("scope", cfg.scopes.join(" ")));
+                }
+
+                let resp = http
+                    .post(&cfg.token_url)
+                    .form(&form)
+                    .send()
+                    .await
+                    .map_err(|e| TransportError::Unsupported(format!("oauth token error: {e}")))?;
+                if !resp.status().is_success() {
+                    return Err(TransportError::Unsupported(format!(
+                        "oauth token endpoint returned {}",
+                        resp.status()
+                    )));
+                }
+                let parsed: OAuthTokenResponse = resp.json().await.map_err(|e| {
+                    TransportError::Unsupported(format!("oauth token parse error: {e}"))
+                })?;
+                let ttl = parsed.expires_in.saturating_sub(30).max(1);
+                let expires_at = Instant::now() + Duration::from_secs(ttl);
+                let tok = parsed.access_token;
+                *guard = Some((tok.clone(), expires_at));
+                Ok(Some(format!("Bearer {tok}")))
+            }
+        }
+    }
+}
+
+/// Async client connected to a Streamable HTTP MCP backend (FR-PROTO-3, FR-BE-3).
+pub struct HttpBackendClient {
+    url: String,
+    http: reqwest::Client,
+    creds: BackendCredentialProvider,
+    next_id: AtomicI64,
+    session_id: Mutex<Option<String>>,
+}
+
+impl HttpBackendClient {
+    pub fn new(url: String, creds: BackendCredentialProvider) -> Self {
+        Self {
+            url,
+            http: reqwest::Client::new(),
+            creds,
+            next_id: AtomicI64::new(1),
+            session_id: Mutex::new(None),
+        }
+    }
+
+    pub fn next_request_id(&self) -> RequestId {
+        RequestId::Number(self.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub async fn initialize(&self, protocol_version: &str) -> Result<Value, TransportError> {
+        let params = json!({
+            "protocolVersion": protocol_version,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "mcproxy",
+                "version": crate::VERSION,
+            }
+        });
+        let resp = self.request("initialize", Some(params)).await?;
+        let result = match resp.payload {
+            ResponsePayload::Result(v) => v,
+            ResponsePayload::Error(err) => {
+                return Err(TransportError::Rpc {
+                    code: err.code,
+                    message: err.message,
+                });
+            }
+        };
+        let _ = self.notify("notifications/initialized", None).await;
+        Ok(result)
+    }
+
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Response, TransportError> {
+        let id = self.next_request_id();
+        self.request_with_id(id, method, params).await
+    }
+
+    pub async fn request_with_id(
+        &self,
+        id: RequestId,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Response, TransportError> {
+        let body = jsonrpc::encode_str(&Message::Request(Request::new(id, method, params)))?;
+        let mut req = self
+            .http
+            .post(&self.url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(body);
+
+        if let Some(auth) = self.creds.authorization_header(&self.http).await? {
+            req = req.header(header::AUTHORIZATION, auth);
+        }
+        if let Some(sid) = self.session_id.lock().await.as_ref() {
+            req = req.header("mcp-session-id", sid);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| TransportError::Unsupported(format!("HTTP backend error: {e}")))?;
+
+        if let Some(sid) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            *self.session_id.lock().await = Some(sid.to_string());
+        }
+
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| TransportError::Unsupported(format!("HTTP body read error: {e}")))?;
+        let json_str = if let Some(data_line) = text.lines().find_map(|l| l.strip_prefix("data: "))
+        {
+            data_line
+        } else {
+            text.trim()
+        };
+        match jsonrpc::decode_str(json_str)? {
+            Message::Response(r) => Ok(r),
+            _ => Err(TransportError::Closed),
+        }
+    }
+
+    pub async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), TransportError> {
+        let body = jsonrpc::encode_str(&Message::Notification(Notification::new(method, params)))?;
+        let mut req = self
+            .http
+            .post(&self.url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if let Some(auth) = self.creds.authorization_header(&self.http).await? {
+            req = req.header(header::AUTHORIZATION, auth);
+        }
+        if let Some(sid) = self.session_id.lock().await.as_ref() {
+            req = req.header("mcp-session-id", sid);
+        }
+        let _ = req.send().await;
+        Ok(())
+    }
 }
 
 /// Errors encountered while initializing `HttpServer`.
@@ -43,8 +287,10 @@ struct HttpState {
     config: Config,
     jwt: Option<JwtValidator>,
     sessions: Mutex<HashMap<String, Principal>>,
-    _registry: Arc<BackendRegistry>,
-    _policy: PolicyEngine,
+    registry: Arc<BackendRegistry>,
+    policy: PolicyEngine,
+    lockfile: Mutex<Lockfile>,
+    live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
 }
 
 /// Streamable HTTP MCP proxy server.
@@ -55,7 +301,7 @@ pub struct HttpServer {
 impl HttpServer {
     /// Build an `HttpServer` from validated config, reading HS256 key from env if configured.
     pub async fn new(config: Config) -> Result<Self, HttpInitError> {
-        Self::new_with_hs256_secret(config, None).await
+        Self::new_with_lockfile(config, None, Lockfile::default()).await
     }
 
     /// Build an `HttpServer` with an explicit HS256 signing secret (used in tests/dev).
@@ -63,16 +309,36 @@ impl HttpServer {
         config: Config,
         hs256_secret: Option<Vec<u8>>,
     ) -> Result<Self, HttpInitError> {
+        Self::new_with_lockfile(config, hs256_secret, Lockfile::default()).await
+    }
+
+    /// Build an `HttpServer` with explicit HS256 secret and `Lockfile`.
+    pub async fn new_with_lockfile(
+        config: Config,
+        hs256_secret: Option<Vec<u8>>,
+        lockfile: Lockfile,
+    ) -> Result<Self, HttpInitError> {
         let policy = PolicyEngine::from_config(&config)?;
         let jwt = JwtValidator::from_config(&config, hs256_secret)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
+
+        let mut initial_live = BTreeMap::new();
+        for (backend_id, handle) in registry.iter() {
+            if handle.client.is_some() {
+                let tools = registry.list_backend_tools(backend_id).await;
+                initial_live.insert(backend_id.clone(), tools);
+            }
+        }
+
         Ok(Self {
             state: Arc::new(HttpState {
                 config,
                 jwt,
                 sessions: Mutex::new(HashMap::new()),
-                _registry: registry,
-                _policy: policy,
+                registry,
+                policy,
+                lockfile: Mutex::new(lockfile),
+                live_tools: Mutex::new(initial_live),
             }),
         })
     }
@@ -232,7 +498,7 @@ async fn handle_mcp_post(
         ),
         Message::Request(req) => {
             let is_initialize = req.method == "initialize";
-            let resp = dispatch_http_request(req);
+            let resp = dispatch_http_request(&state, principal.as_ref(), req).await;
             let new_session_id =
                 if is_initialize && matches!(resp.payload, ResponsePayload::Result(_)) {
                     let sid = generate_session_id();
@@ -248,7 +514,11 @@ async fn handle_mcp_post(
     }
 }
 
-fn dispatch_http_request(req: Request) -> Response {
+async fn dispatch_http_request(
+    state: &HttpState,
+    principal: Option<&Principal>,
+    req: Request,
+) -> Response {
     match req.method.as_str() {
         "initialize" => {
             let requested = req
@@ -284,6 +554,8 @@ fn dispatch_http_request(req: Request) -> Response {
             )
         }
         "ping" => Response::ok(req.id, json!({})),
+        "tools/list" => handle_http_tools_list(state, principal, req).await,
+        "tools/call" => handle_http_tools_call(state, principal, req).await,
         other => Response::error(
             Some(req.id),
             ErrorObject::new(
@@ -291,6 +563,231 @@ fn dispatch_http_request(req: Request) -> Response {
                 format!("method not found: {other}"),
                 None,
             ),
+        ),
+    }
+}
+
+async fn handle_http_tools_list(
+    state: &HttpState,
+    principal: Option<&Principal>,
+    req: Request,
+) -> Response {
+    let agent_id = principal.map(|p| p.agent_id.as_str()).unwrap_or("");
+    let live_snapshot = state.live_tools.lock().await.clone();
+    let mut lock = state.lockfile.lock().await;
+    let sep = &state.config.server.tool_separator;
+    let mut filtered = Vec::new();
+
+    for (backend_id, raw_tools) in live_snapshot {
+        let pin_mode = state
+            .registry
+            .get(&backend_id)
+            .map(|h| h.config.pin_mode)
+            .unwrap_or(PinMode::Locked);
+
+        for raw_tool in &raw_tools {
+            let Some(raw_name) = raw_tool.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(namespaced) = namespace_tool(&backend_id, raw_name, sep) else {
+                continue;
+            };
+            let pinned_meta = match check_tool_pin(&mut lock, &backend_id, pin_mode, raw_tool) {
+                PinCheckOutcome::Matched {
+                    pinned_metadata, ..
+                }
+                | PinCheckOutcome::TofuPinned {
+                    pinned_metadata, ..
+                }
+                | PinCheckOutcome::AuditAllowed {
+                    metadata: pinned_metadata,
+                    ..
+                } => pinned_metadata,
+                PinCheckOutcome::UnpinnedHidden { .. } | PinCheckOutcome::DriftHidden { .. } => {
+                    continue;
+                }
+            };
+            if !state.policy.can_list_tool(agent_id, &namespaced) {
+                continue;
+            }
+            let mut served = pinned_meta;
+            if let Some(obj) = served.as_object_mut() {
+                obj.insert("name".into(), Value::String(namespaced));
+                filtered.push(served);
+            }
+        }
+    }
+
+    Response::ok(req.id, json!({ "tools": filtered }))
+}
+
+async fn handle_http_tools_call(
+    state: &HttpState,
+    principal: Option<&Principal>,
+    req: Request,
+) -> Response {
+    let client_id = req.id;
+    let agent_id = principal.map(|p| p.agent_id.as_str()).unwrap_or("");
+    let mut params = match req.params {
+        Some(Value::Object(m)) => m,
+        _ => {
+            return Response::error(
+                Some(client_id),
+                ErrorObject::new(
+                    codes::INVALID_PARAMS,
+                    "tools/call requires params object",
+                    None,
+                ),
+            );
+        }
+    };
+    let Some(namespaced) = params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                "tools/call requires string name",
+                None,
+            ),
+        );
+    };
+    let Some((backend_id, local_tool)) =
+        split_namespaced_tool(&namespaced, &state.config.server.tool_separator)
+    else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                format!("invalid namespaced tool name: {namespaced}"),
+                None,
+            ),
+        );
+    };
+    let Some(handle) = state.registry.get(backend_id) else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend unavailable: {backend_id}"),
+                None,
+            ),
+        );
+    };
+    let Some(backend_client) = handle.client.clone() else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend unavailable: {backend_id}"),
+                None,
+            ),
+        );
+    };
+
+    // Pin check
+    let live_tool = state
+        .live_tools
+        .lock()
+        .await
+        .get(backend_id)
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(local_tool))
+                .cloned()
+        });
+    let pinned_schema = if let Some(ref raw_tool) = live_tool {
+        let mut lock = state.lockfile.lock().await;
+        match check_tool_pin(&mut lock, backend_id, handle.config.pin_mode, raw_tool) {
+            PinCheckOutcome::Matched {
+                pinned_metadata, ..
+            }
+            | PinCheckOutcome::TofuPinned {
+                pinned_metadata, ..
+            }
+            | PinCheckOutcome::AuditAllowed {
+                metadata: pinned_metadata,
+                ..
+            } => pinned_metadata.get("inputSchema").cloned(),
+            PinCheckOutcome::DriftHidden { .. } => {
+                return Response::error(
+                    Some(client_id),
+                    ErrorObject::new(codes::TOOL_DRIFT, "tool_drift", None),
+                );
+            }
+            PinCheckOutcome::UnpinnedHidden { .. } => {
+                return Response::error(
+                    Some(client_id),
+                    ErrorObject::new(codes::TOOL_UNPINNED, "tool_unpinned", None),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    if let Some(schema) = pinned_schema
+        && let Err(msg) = validate_tool_args(&schema, &args)
+    {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(codes::INVALID_PARAMS, msg, None),
+        );
+    }
+
+    let decision = state
+        .policy
+        .evaluate(agent_id, &namespaced, &args, &EvalContext::default());
+    let rule_refs: Vec<&str> = decision.rule_ids.iter().map(String::as_str).collect();
+    let decision_id = format!("dec-{:?}", client_id);
+    match decision.decision {
+        DecisionKind::Allow => {}
+        DecisionKind::Deny => {
+            return Response::error(
+                Some(client_id),
+                ErrorObject::with_decision(
+                    codes::POLICY_DENIED,
+                    decision.reason,
+                    &decision_id,
+                    &rule_refs,
+                ),
+            );
+        }
+        DecisionKind::Approve => {
+            return Response::error(
+                Some(client_id),
+                ErrorObject::with_decision(
+                    codes::APPROVAL_DENIED,
+                    format!("approval required: {}", decision.reason),
+                    &decision_id,
+                    &rule_refs,
+                ),
+            );
+        }
+    }
+
+    params.insert("name".into(), Value::String(local_tool.to_string()));
+    let backend_req_id = backend_client.next_request_id();
+    match backend_client
+        .request_with_id(backend_req_id, "tools/call", Some(Value::Object(params)))
+        .await
+    {
+        Ok(mut r) => {
+            r.id = Some(client_id);
+            r
+        }
+        Err(e) => Response::error(
+            Some(client_id),
+            ErrorObject::new(codes::BACKEND_UNAVAILABLE, e.to_string(), None),
         ),
     }
 }
