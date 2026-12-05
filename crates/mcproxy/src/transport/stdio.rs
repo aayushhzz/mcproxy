@@ -6,16 +6,29 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
-use crate::config::StdioTransportConfig;
-use crate::jsonrpc::{self, Message, Notification, Request, RequestId, Response, ResponsePayload};
+use crate::auth::{AuthError, Principal};
+use crate::backend::BackendRegistry;
+use crate::config::{Config, StdioTransportConfig};
+use crate::jsonrpc::{
+    self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
+};
 use crate::transport::TransportError;
 
-/// Supported MCP protocol versions (highest preference first).
+/// Supported MCP protocol versions (highest preference first, FR-PROTO-1).
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
+
+/// Negotiate the highest MCP protocol version supported by both client and proxy (FR-PROTO-1).
+/// Returns `None` when the client requests an unsupported version.
+pub fn negotiate_protocol_version(requested: &str) -> Option<&'static str> {
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|&v| v == requested)
+}
 
 /// Async client connected to a single stdio MCP backend child process.
 pub struct StdioBackendClient {
@@ -182,5 +195,135 @@ impl StdioBackendClient {
     /// Subscribe to notifications emitted by this backend.
     pub fn subscribe_notifications(&self) -> broadcast::Receiver<Notification> {
         self.notifications_tx.subscribe()
+    }
+}
+
+/// Client-facing stdio MCP proxy server (FR-PROTO-1, FR-PROTO-2, FR-ING-4).
+pub struct StdioServer {
+    config: Config,
+    principal: Principal,
+    registry: Arc<BackendRegistry>,
+}
+
+impl StdioServer {
+    /// Resolve the stdio principal from config and start all configured backends.
+    pub async fn new(config: Config) -> Result<Self, AuthError> {
+        let principal = Principal::from_stdio_config(&config)?;
+        let registry = Arc::new(BackendRegistry::start(&config.backends).await);
+        Ok(Self {
+            config,
+            principal,
+            registry,
+        })
+    }
+
+    /// Principal bound to this stdio session.
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    /// Access the backend registry.
+    pub fn registry(&self) -> &BackendRegistry {
+        &self.registry
+    }
+
+    /// Access the loaded configuration.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Serve newline-delimited JSON-RPC 2.0 MCP requests over the given reader/writer pair.
+    pub async fn serve<R, W>(self, reader: R, mut writer: W) -> Result<(), TransportError>
+    where
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let mut lines = reader.lines();
+        while let Some(line) = lines.next_line().await? {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let msg = match jsonrpc::decode_line(trimmed) {
+                Ok(m) => m,
+                Err(e) => {
+                    let resp = Message::Response(Response::error(
+                        None,
+                        ErrorObject::new(e.code(), e.to_string(), None),
+                    ));
+                    let out = jsonrpc::encode_line(&resp)?;
+                    writer.write_all(out.as_bytes()).await?;
+                    writer.flush().await?;
+                    continue;
+                }
+            };
+
+            match msg {
+                Message::Request(req) => {
+                    let resp = self.handle_request(req).await;
+                    let out = jsonrpc::encode_line(&Message::Response(resp))?;
+                    writer.write_all(out.as_bytes()).await?;
+                    writer.flush().await?;
+                }
+                Message::Notification(_) => {
+                    // `notifications/initialized` and other notifications require no response.
+                }
+                Message::Response(_) => {
+                    // Unexpected client-side response; ignore.
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_request(&self, req: Request) -> Response {
+        match req.method.as_str() {
+            "initialize" => self.handle_initialize(req),
+            "ping" => Response::ok(req.id, json!({})),
+            other => Response::error(
+                Some(req.id),
+                ErrorObject::new(
+                    codes::METHOD_NOT_FOUND,
+                    format!("method not found: {other}"),
+                    None,
+                ),
+            ),
+        }
+    }
+
+    fn handle_initialize(&self, req: Request) -> Response {
+        let requested = req
+            .params
+            .as_ref()
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str);
+
+        let Some(version) = requested.and_then(negotiate_protocol_version) else {
+            return Response::error(
+                Some(req.id),
+                ErrorObject::new(
+                    codes::INVALID_PARAMS,
+                    format!(
+                        "unsupported protocolVersion (supported: {})",
+                        SUPPORTED_PROTOCOL_VERSIONS.join(", ")
+                    ),
+                    None,
+                ),
+            );
+        };
+
+        Response::ok(
+            req.id,
+            json!({
+                "protocolVersion": version,
+                "capabilities": {
+                    "tools": { "listChanged": true }
+                },
+                "serverInfo": {
+                    "name": "mcproxy",
+                    "version": crate::VERSION
+                }
+            }),
+        )
     }
 }
