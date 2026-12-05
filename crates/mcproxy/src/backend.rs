@@ -143,6 +143,18 @@ impl BackendRegistry {
         self.backends.iter()
     }
 
+    /// Fetch raw (un-namespaced) tools from a single healthy backend, following cursors (FR-PROTO-6).
+    pub async fn list_backend_tools(&self, backend_id: &str) -> Vec<Value> {
+        let Some(client) = self
+            .backends
+            .get(backend_id)
+            .and_then(|h| h.client.as_ref())
+        else {
+            return Vec::new();
+        };
+        fetch_backend_tools(client).await
+    }
+
     /// Fetch and merge `tools/list` from all healthy backends, following `nextCursor` pagination
     /// to completion (FR-PROTO-6) and namespacing every valid tool (FR-BE-2).
     pub async fn list_all_tools(&self, separator: &str) -> Vec<Value> {

@@ -1,6 +1,6 @@
 //! Stdio transport for backend child processes (FR-PROTO-3, FR-BE-4).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -11,11 +11,12 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::auth::{AuthError, Principal};
-use crate::backend::{BackendRegistry, split_namespaced_tool};
-use crate::config::{Config, StdioTransportConfig};
+use crate::backend::{BackendRegistry, namespace_tool, split_namespaced_tool};
+use crate::config::{Config, PinMode, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
 };
+use crate::pin::{Lockfile, PinCheckOutcome, check_tool_pin};
 use crate::policy::{
     DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
 };
@@ -215,7 +216,9 @@ struct ServerState {
     principal: Principal,
     registry: Arc<BackendRegistry>,
     policy: PolicyEngine,
-    tool_schemas: Mutex<HashMap<String, Value>>,
+    lockfile: Mutex<Lockfile>,
+    live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
+    visible_snapshot: Mutex<Vec<Value>>,
     in_flight: Mutex<HashMap<RequestId, (Arc<StdioBackendClient>, RequestId)>>,
 }
 
@@ -225,32 +228,41 @@ pub struct StdioServer {
 }
 
 impl StdioServer {
-    /// Resolve the stdio principal from config, compile policy, and start all configured backends.
+    /// Resolve the stdio principal from config, compile policy, and start all configured backends
+    /// using an empty in-memory lockfile.
     pub async fn new(config: Config) -> Result<Self, StdioInitError> {
+        Self::with_lockfile(config, Lockfile::default()).await
+    }
+
+    /// Construct a `StdioServer` with an explicit `Lockfile` (FR-PIN-2..FR-PIN-8).
+    pub async fn with_lockfile(config: Config, lockfile: Lockfile) -> Result<Self, StdioInitError> {
         let principal = Principal::from_stdio_config(&config)?;
         let policy = PolicyEngine::from_config(&config)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
 
-        let mut schemas = HashMap::new();
-        for tool in registry.list_all_tools(&config.server.tool_separator).await {
-            if let (Some(name), Some(schema)) = (
-                tool.get("name").and_then(Value::as_str),
-                tool.get("inputSchema"),
-            ) {
-                schemas.insert(name.to_string(), schema.clone());
+        let mut initial_live = BTreeMap::new();
+        for (backend_id, handle) in registry.iter() {
+            if handle.client.is_some() {
+                let tools = registry.list_backend_tools(backend_id).await;
+                initial_live.insert(backend_id.clone(), tools);
             }
         }
 
-        Ok(Self {
-            state: Arc::new(ServerState {
-                config,
-                principal,
-                registry,
-                policy,
-                tool_schemas: Mutex::new(schemas),
-                in_flight: Mutex::new(HashMap::new()),
-            }),
-        })
+        let state = Arc::new(ServerState {
+            config,
+            principal,
+            registry,
+            policy,
+            lockfile: Mutex::new(lockfile),
+            live_tools: Mutex::new(initial_live),
+            visible_snapshot: Mutex::new(Vec::new()),
+            in_flight: Mutex::new(HashMap::new()),
+        });
+
+        let visible = compute_visible_tools(&state).await;
+        *state.visible_snapshot.lock().await = visible;
+
+        Ok(Self { state })
     }
 
     /// Principal bound to this stdio session.
@@ -288,19 +300,34 @@ impl StdioServer {
             }
         });
 
-        // Forward `notifications/progress` from healthy backends to the host.
+        // Forward `notifications/progress` and handle `notifications/tools/list_changed` (FR-BE-6).
         let mut notif_tasks = Vec::new();
-        for (_, handle) in self.state.registry.iter() {
+        for (backend_id, handle) in self.state.registry.iter() {
             if let Some(client) = &handle.client {
                 let mut rx = client.subscribe_notifications();
                 let tx = writer_tx.clone();
+                let state = Arc::clone(&self.state);
+                let bid = backend_id.clone();
                 notif_tasks.push(tokio::spawn(async move {
                     while let Ok(notif) = rx.recv().await {
-                        if notif.method == "notifications/progress"
-                            && let Ok(line) = jsonrpc::encode_line(&Message::Notification(notif))
-                            && tx.send(line).await.is_err()
-                        {
-                            break;
+                        if notif.method == "notifications/progress" {
+                            if let Ok(line) = jsonrpc::encode_line(&Message::Notification(notif))
+                                && tx.send(line).await.is_err()
+                            {
+                                break;
+                            }
+                        } else if notif.method == "notifications/tools/list_changed" {
+                            let changed = refresh_backend_tools(&state, &bid).await;
+                            if changed {
+                                let host_notif =
+                                    Notification::new("notifications/tools/list_changed", None);
+                                if let Ok(line) =
+                                    jsonrpc::encode_line(&Message::Notification(host_notif))
+                                    && tx.send(line).await.is_err()
+                                {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }));
@@ -445,32 +472,84 @@ fn handle_initialize(req: Request) -> Response {
     )
 }
 
-async fn handle_tools_list(state: &ServerState, req: Request) -> Response {
-    let all = state
-        .registry
-        .list_all_tools(&state.config.server.tool_separator)
-        .await;
+/// Re-fetch one backend's tools, re-run pin checks, and return `true` iff the host-visible list changed.
+async fn refresh_backend_tools(state: &ServerState, backend_id: &str) -> bool {
+    let fresh = state.registry.list_backend_tools(backend_id).await;
+    state
+        .live_tools
+        .lock()
+        .await
+        .insert(backend_id.to_string(), fresh);
 
-    {
-        let mut schemas = state.tool_schemas.lock().await;
-        for tool in &all {
-            if let (Some(name), Some(schema)) = (
-                tool.get("name").and_then(Value::as_str),
-                tool.get("inputSchema"),
-            ) {
-                schemas.insert(name.to_string(), schema.clone());
+    let new_visible = compute_visible_tools(state).await;
+    let mut snap = state.visible_snapshot.lock().await;
+    if *snap != new_visible {
+        *snap = new_visible;
+        true
+    } else {
+        false
+    }
+}
+
+/// Compute the host-visible `tools/list` using pinned canonical metadata (FR-PIN-4, FR-PIN-5, FR-POL-6).
+async fn compute_visible_tools(state: &ServerState) -> Vec<Value> {
+    let live_snapshot = state.live_tools.lock().await.clone();
+    let mut lock = state.lockfile.lock().await;
+    let sep = &state.config.server.tool_separator;
+    let mut visible = Vec::new();
+
+    for (backend_id, raw_tools) in live_snapshot {
+        let pin_mode = state
+            .registry
+            .get(&backend_id)
+            .map(|h| h.config.pin_mode)
+            .unwrap_or(PinMode::Locked);
+
+        for raw_tool in &raw_tools {
+            let Some(raw_name) = raw_tool.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(namespaced) = namespace_tool(&backend_id, raw_name, sep) else {
+                continue;
+            };
+
+            let pinned_meta = match check_tool_pin(&mut lock, &backend_id, pin_mode, raw_tool) {
+                PinCheckOutcome::Matched {
+                    pinned_metadata, ..
+                }
+                | PinCheckOutcome::TofuPinned {
+                    pinned_metadata, ..
+                }
+                | PinCheckOutcome::AuditAllowed {
+                    metadata: pinned_metadata,
+                    ..
+                } => pinned_metadata,
+                PinCheckOutcome::UnpinnedHidden { .. } | PinCheckOutcome::DriftHidden { .. } => {
+                    continue;
+                }
+            };
+
+            if !state
+                .policy
+                .can_list_tool(&state.principal.agent_id, &namespaced)
+            {
+                continue;
+            }
+
+            let mut served = pinned_meta;
+            if let Some(obj) = served.as_object_mut() {
+                obj.insert("name".into(), Value::String(namespaced));
+                visible.push(served);
             }
         }
     }
 
-    let filtered: Vec<Value> = all
-        .into_iter()
-        .filter(|tool| {
-            tool.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| state.policy.can_list_tool(&state.principal.agent_id, name))
-        })
-        .collect();
+    visible
+}
+
+async fn handle_tools_list(state: &ServerState, req: Request) -> Response {
+    let filtered = compute_visible_tools(state).await;
+    *state.visible_snapshot.lock().await = filtered.clone();
 
     let offset = req
         .params
@@ -534,14 +613,102 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
         );
     };
 
+    let Some(handle) = state.registry.get(backend_id) else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend unavailable: {backend_id}"),
+                None,
+            ),
+        );
+    };
+    let Some(backend_client) = handle.client.as_ref().map(Arc::clone) else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend unavailable: {backend_id}"),
+                None,
+            ),
+        );
+    };
+    let pin_mode = handle.config.pin_mode;
+
+    // Stage 3: Pin check against latest backend listing (FR-PIN-4, FR-PIN-8).
+    let live_tool = {
+        let live = state.live_tools.lock().await;
+        live.get(backend_id).and_then(|tools| {
+            tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(local_tool))
+                .cloned()
+        })
+    };
+
+    let pinned_schema = if let Some(ref raw_tool) = live_tool {
+        let mut lock = state.lockfile.lock().await;
+        match check_tool_pin(&mut lock, backend_id, pin_mode, raw_tool) {
+            PinCheckOutcome::Matched {
+                pinned_metadata, ..
+            }
+            | PinCheckOutcome::TofuPinned {
+                pinned_metadata, ..
+            }
+            | PinCheckOutcome::AuditAllowed {
+                metadata: pinned_metadata,
+                ..
+            } => pinned_metadata.get("inputSchema").cloned(),
+            PinCheckOutcome::DriftHidden {
+                expected_hash,
+                live_hash,
+                diff,
+                ..
+            } => {
+                return Response::error(
+                    Some(client_id),
+                    ErrorObject::new(
+                        codes::TOOL_DRIFT,
+                        format!("tool_drift: pin mismatch for {namespaced}"),
+                        Some(json!({
+                            "expected_hash": expected_hash,
+                            "live_hash": live_hash,
+                            "diff": diff,
+                        })),
+                    ),
+                );
+            }
+            PinCheckOutcome::UnpinnedHidden { live_hash, .. } => {
+                return Response::error(
+                    Some(client_id),
+                    ErrorObject::new(
+                        codes::TOOL_UNPINNED,
+                        format!("tool_unpinned: {namespaced} is not pinned"),
+                        Some(json!({ "live_hash": live_hash })),
+                    ),
+                );
+            }
+        }
+    } else if pin_mode == PinMode::Locked {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::TOOL_UNPINNED,
+                format!("tool_unpinned: {namespaced} not found"),
+                None,
+            ),
+        );
+    } else {
+        None
+    };
+
     let args = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    // Stage 4: Validate arguments against the tool's inputSchema before policy/backend (FR-POL-4).
-    let schema = state.tool_schemas.lock().await.get(&namespaced).cloned();
-    if let Some(schema) = schema
+    // Stage 4: Validate arguments against the pinned inputSchema before policy/backend (FR-POL-4).
+    if let Some(schema) = pinned_schema
         && let Err(msg) = validate_tool_args(&schema, &args)
     {
         return Response::error(
@@ -584,21 +751,6 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
             );
         }
     }
-
-    let Some(backend_client) = state
-        .registry
-        .get(backend_id)
-        .and_then(|h| h.client.as_ref().map(Arc::clone))
-    else {
-        return Response::error(
-            Some(client_id),
-            ErrorObject::new(
-                codes::BACKEND_UNAVAILABLE,
-                format!("backend unavailable: {backend_id}"),
-                None,
-            ),
-        );
-    };
 
     params.insert("name".into(), Value::String(local_tool.to_string()));
     let backend_req_id = backend_client.next_request_id();

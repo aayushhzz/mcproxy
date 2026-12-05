@@ -123,7 +123,7 @@ async fn policy_explain_prints_rule_ids() {
         credentials: BackendCredentials::None,
         trust: TrustLevel::Trusted,
         sensitive: false,
-        pin_mode: PinMode::Locked,
+        pin_mode: PinMode::Tofu,
         timeout: None,
         max_result_bytes: None,
         truncate: false,

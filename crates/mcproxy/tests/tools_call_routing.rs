@@ -36,7 +36,7 @@ fn mock_backend(id: &str, scenario: Value) -> BackendConfig {
         credentials: BackendCredentials::None,
         trust: TrustLevel::Trusted,
         sensitive: false,
-        pin_mode: PinMode::Locked,
+        pin_mode: PinMode::Tofu,
         timeout: None,
         max_result_bytes: None,
         truncate: false,
