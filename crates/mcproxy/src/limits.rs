@@ -240,3 +240,216 @@ impl LoopDetector {
         Ok(())
     }
 }
+
+use crate::config::BreakerConfig;
+
+/// Observable circuit breaker state (FR-LIM-5, FR-OBS-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakerState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+impl BreakerState {
+    pub fn as_gauge_f64(self) -> f64 {
+        match self {
+            Self::Closed => 0.0,
+            Self::Open => 1.0,
+            Self::HalfOpen => 2.0,
+        }
+    }
+}
+
+enum BreakerInnerState {
+    Closed,
+    Open { opened_at: Instant },
+    HalfOpen { probes_used: u32 },
+}
+
+struct BreakerInner {
+    state: BreakerInnerState,
+    consecutive_failures: u32,
+    /// Sliding window of `(timestamp, is_error)` outcomes for optional error-rate tripping.
+    outcomes: VecDeque<(Instant, bool)>,
+}
+
+/// Per-backend circuit breaker (FR-LIM-5, NFR-REL-1).
+pub struct CircuitBreaker {
+    cfg: BreakerConfig,
+    inner: Mutex<BreakerInner>,
+}
+
+impl CircuitBreaker {
+    pub fn new(cfg: BreakerConfig) -> Self {
+        Self {
+            cfg,
+            inner: Mutex::new(BreakerInner {
+                state: BreakerInnerState::Closed,
+                consecutive_failures: 0,
+                outcomes: VecDeque::new(),
+            }),
+        }
+    }
+
+    pub fn state(&self) -> BreakerState {
+        self.state_at(Instant::now())
+    }
+
+    pub fn state_at(&self, now: Instant) -> BreakerState {
+        let guard = self.inner.lock().expect("breaker lock");
+        match guard.state {
+            BreakerInnerState::Closed => BreakerState::Closed,
+            BreakerInnerState::Open { opened_at } => {
+                if now.saturating_duration_since(opened_at) >= self.cfg.cooldown {
+                    BreakerState::HalfOpen
+                } else {
+                    BreakerState::Open
+                }
+            }
+            BreakerInnerState::HalfOpen { .. } => BreakerState::HalfOpen,
+        }
+    }
+
+    pub fn allow_call(&self) -> bool {
+        self.allow_call_at(Instant::now())
+    }
+
+    pub fn allow_call_at(&self, now: Instant) -> bool {
+        let mut guard = self.inner.lock().expect("breaker lock");
+        match guard.state {
+            BreakerInnerState::Closed => true,
+            BreakerInnerState::Open { opened_at } => {
+                if now.saturating_duration_since(opened_at) >= self.cfg.cooldown {
+                    if self.cfg.probe_calls == 0 {
+                        return false;
+                    }
+                    guard.state = BreakerInnerState::HalfOpen { probes_used: 1 };
+                    true
+                } else {
+                    false
+                }
+            }
+            BreakerInnerState::HalfOpen {
+                ref mut probes_used,
+            } => {
+                if *probes_used < self.cfg.probe_calls {
+                    *probes_used += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    pub fn record_success(&self) {
+        self.record_success_at(Instant::now());
+    }
+
+    pub fn record_success_at(&self, now: Instant) {
+        let mut guard = self.inner.lock().expect("breaker lock");
+        guard.consecutive_failures = 0;
+        guard.state = BreakerInnerState::Closed;
+        self.push_outcome(&mut guard, now, false);
+    }
+
+    pub fn record_failure(&self) {
+        self.record_failure_at(Instant::now());
+    }
+
+    pub fn record_failure_at(&self, now: Instant) {
+        let mut guard = self.inner.lock().expect("breaker lock");
+        guard.consecutive_failures += 1;
+        self.push_outcome(&mut guard, now, true);
+
+        let should_open = match guard.state {
+            BreakerInnerState::HalfOpen { .. } => true,
+            BreakerInnerState::Open { .. } => false,
+            BreakerInnerState::Closed => {
+                if guard.consecutive_failures >= self.cfg.failure_threshold.max(1) {
+                    true
+                } else if let (Some(rate), Some(min_calls)) =
+                    (self.cfg.error_rate, self.cfg.min_calls)
+                {
+                    let total = guard.outcomes.len() as u32;
+                    if total >= min_calls {
+                        let errs = guard.outcomes.iter().filter(|(_, e)| *e).count() as f64;
+                        (errs / f64::from(total)) > rate
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+
+        if should_open {
+            guard.state = BreakerInnerState::Open { opened_at: now };
+        }
+    }
+
+    fn push_outcome(&self, guard: &mut BreakerInner, now: Instant, is_err: bool) {
+        if let Some(window) = self.cfg.window {
+            guard.outcomes.push_back((now, is_err));
+            while let Some(&(ts, _)) = guard.outcomes.front() {
+                if now.saturating_duration_since(ts) > window {
+                    guard.outcomes.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Returned when a tool result exceeds `max_result_bytes` and truncation is disabled (FR-LIM-6).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("result_too_large: {actual_bytes} bytes exceeds cap of {max_bytes} bytes")]
+pub struct ResultSizeError {
+    pub actual_bytes: usize,
+    pub max_bytes: usize,
+}
+
+/// Enforce `max_result_bytes` on a tool result (FR-LIM-6).
+/// Rejects with `ResultSizeError` unless `truncate == true`, in which case text blocks are truncated.
+pub fn enforce_result_size_cap(
+    result: &mut Value,
+    max_bytes: usize,
+    truncate: bool,
+) -> Result<usize, ResultSizeError> {
+    let serialized_len = serde_json::to_vec(result).map(|v| v.len()).unwrap_or(0);
+    if serialized_len <= max_bytes {
+        return Ok(serialized_len);
+    }
+    if !truncate {
+        return Err(ResultSizeError {
+            actual_bytes: serialized_len,
+            max_bytes,
+        });
+    }
+
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        let budget = max_bytes.saturating_sub(64);
+        let mut remaining = budget;
+        for item in items {
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                let take_len = text
+                    .char_indices()
+                    .take_while(|(idx, ch)| idx + ch.len_utf8() <= remaining)
+                    .last()
+                    .map(|(idx, ch)| idx + ch.len_utf8())
+                    .unwrap_or(0);
+                let truncated = text[..take_len].to_string();
+                remaining = remaining.saturating_sub(truncated.len());
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("text".into(), Value::String(truncated));
+                }
+            }
+        }
+    }
+
+    let new_len = serde_json::to_vec(result).map(|v| v.len()).unwrap_or(0);
+    Ok(new_len)
+}

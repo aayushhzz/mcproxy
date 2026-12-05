@@ -16,6 +16,7 @@ use crate::config::{Config, PinMode, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
 };
+use crate::limits::{CircuitBreaker, enforce_result_size_cap};
 use crate::pin::{Lockfile, PinCheckOutcome, check_tool_pin};
 use crate::policy::{
     DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
@@ -219,6 +220,7 @@ struct ServerState {
     lockfile: Mutex<Lockfile>,
     live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
     visible_snapshot: Mutex<Vec<Value>>,
+    breakers: BTreeMap<String, Arc<CircuitBreaker>>,
     in_flight: Mutex<HashMap<RequestId, (BackendClient, RequestId)>>,
 }
 
@@ -241,7 +243,12 @@ impl StdioServer {
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
 
         let mut initial_live = BTreeMap::new();
+        let mut breakers = BTreeMap::new();
         for (backend_id, handle) in registry.iter() {
+            breakers.insert(
+                backend_id.clone(),
+                Arc::new(CircuitBreaker::new(config.limits.breaker.clone())),
+            );
             if handle.client.is_some() {
                 let tools = registry.list_backend_tools(backend_id).await;
                 initial_live.insert(backend_id.clone(), tools);
@@ -256,6 +263,7 @@ impl StdioServer {
             lockfile: Mutex::new(lockfile),
             live_tools: Mutex::new(initial_live),
             visible_snapshot: Mutex::new(Vec::new()),
+            breakers,
             in_flight: Mutex::new(HashMap::new()),
         });
 
@@ -753,6 +761,21 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
         }
     }
 
+    // Stage 8: Circuit breaker check (FR-LIM-5).
+    let breaker = state.breakers.get(backend_id).cloned();
+    if let Some(ref b) = breaker
+        && !b.allow_call()
+    {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend_unavailable: circuit breaker open for {backend_id}"),
+                None,
+            ),
+        );
+    }
+
     params.insert("name".into(), Value::String(local_tool.to_string()));
     let backend_req_id = backend_client.next_request_id();
 
@@ -761,20 +784,79 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
         (backend_client.clone(), backend_req_id.clone()),
     );
 
-    let resp = backend_client
-        .request_with_id(backend_req_id, "tools/call", Some(Value::Object(params)))
-        .await;
+    // Stage 9: Backend call with per-backend timeout; send notifications/cancelled on timeout (FR-LIM-4).
+    let timeout_dur = handle
+        .config
+        .timeout
+        .unwrap_or(state.config.limits.default_backend_timeout);
+    let call_res = tokio::time::timeout(
+        timeout_dur,
+        backend_client.request_with_id(
+            backend_req_id.clone(),
+            "tools/call",
+            Some(Value::Object(params)),
+        ),
+    )
+    .await;
 
     state.in_flight.lock().await.remove(&client_id);
 
-    match resp {
-        Ok(mut r) => {
-            r.id = Some(client_id);
-            r
+    let resp = match call_res {
+        Err(_) => {
+            // Timeout: send notifications/cancelled to backend and trip breaker counter.
+            let _ = backend_client
+                .notify(
+                    "notifications/cancelled",
+                    Some(json!({ "requestId": backend_req_id, "reason": "timeout" })),
+                )
+                .await;
+            if let Some(ref b) = breaker {
+                b.record_failure();
+            }
+            return Response::error(
+                Some(client_id),
+                ErrorObject::new(
+                    codes::BACKEND_UNAVAILABLE,
+                    format!("backend_unavailable: {backend_id} timed out"),
+                    None,
+                ),
+            );
         }
-        Err(e) => Response::error(
-            Some(client_id),
-            ErrorObject::new(codes::BACKEND_UNAVAILABLE, e.to_string(), None),
-        ),
+        Ok(Err(e)) => {
+            if let Some(ref b) = breaker {
+                b.record_failure();
+            }
+            return Response::error(
+                Some(client_id),
+                ErrorObject::new(codes::BACKEND_UNAVAILABLE, e.to_string(), None),
+            );
+        }
+        Ok(Ok(r)) => r,
+    };
+
+    match resp.payload {
+        ResponsePayload::Error(err) => {
+            if let Some(ref b) = breaker {
+                b.record_failure();
+            }
+            Response::error(Some(client_id), err)
+        }
+        ResponsePayload::Result(mut res) => {
+            if let Some(ref b) = breaker {
+                b.record_success();
+            }
+            // Stage 10: Result size cap (FR-LIM-6).
+            let cap = handle
+                .config
+                .max_result_bytes
+                .unwrap_or(state.config.limits.max_result_bytes);
+            if let Err(err) = enforce_result_size_cap(&mut res, cap, handle.config.truncate) {
+                return Response::error(
+                    Some(client_id),
+                    ErrorObject::new(codes::RESULT_TOO_LARGE, err.to_string(), None),
+                );
+            }
+            Response::ok(client_id, res)
+        }
     }
 }
