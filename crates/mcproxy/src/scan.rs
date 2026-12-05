@@ -220,3 +220,42 @@ pub fn should_block(findings: &[Finding], block_on: ScanBlockOn) -> bool {
 pub fn has_high_finding(findings: &[Finding]) -> bool {
     findings.iter().any(|f| f.severity == Severity::High)
 }
+
+use crate::config::TrustLevel;
+
+/// Scan text content returned by an `untrusted` backend (FR-SCAN-3).
+/// Never rewrites content unless `spotlight` is `true`, in which case hidden Unicode characters
+/// are stripped and text is wrapped in `<untrusted-tool-output source="...">...</untrusted-tool-output>`.
+pub fn process_tool_output(
+    result: &mut Value,
+    source: &str,
+    trust: TrustLevel,
+    spotlight: bool,
+) -> Vec<Finding> {
+    if trust != TrustLevel::Untrusted {
+        return Vec::new();
+    }
+
+    let mut findings = Vec::new();
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        for item in items {
+            let is_text = item.get("type").and_then(Value::as_str) == Some("text");
+            if !is_text {
+                continue;
+            }
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                findings.extend(scan_text_for_injection(text));
+                if spotlight {
+                    let cleaned = strip_hidden_unicode(text);
+                    let wrapped = format!(
+                        "<untrusted-tool-output source=\"{source}\">{cleaned}</untrusted-tool-output>"
+                    );
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("text".into(), Value::String(wrapped));
+                    }
+                }
+            }
+        }
+    }
+    findings
+}

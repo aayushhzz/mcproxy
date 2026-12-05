@@ -28,9 +28,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M5.1 Run taint state (`taint::TaintTracker` with `Untrusted`/`Sensitive` labels, idle TTL expiration, operator clear) and `attach_taint_meta` (`_meta["mcproxy/taint"]`); tests `untrusted_output_taints_run`, `run_taint_expires`, `result_meta_carries_taint` red then green; checks.sh green.
 - M5.2 Normalized 32-char rolling content fingerprints (stride 8 on output, stride 1 on args) with bounded-LRU eviction (`BoundedFingerprintLru`, `TaintTracker::check_args`); tests `fingerprint_matches_copied_text`, `fingerprint_ignores_unrelated_text`, `fingerprints_bounded_lru` red then green; checks.sh green.
 - M5.3 Default taint policy (`apply_taint_policy`: `taint_sensitive_egress` deny, `taint_untrusted_sink` approve, `taint_untrusted_content_to_sink` approve, strictly monotonic tightening); tests `sensitive_to_egress_denied`, `untrusted_run_sink_needs_approval`, `taint_never_loosens` red then green; checks.sh green.
+- M5.4 Untrusted backend output scanning and spotlighting (`scan::process_tool_output`: strips hidden Unicode and wraps text in `<untrusted-tool-output source="...">...</untrusted-tool-output>` only when `spotlight = true`); tests `untrusted_output_scanned`, `spotlight_wraps_and_strips` red then green; checks.sh green.
 
 ## current
-- next: M5.4 (M0.1 is manual, left for a human)
+- next: M5.5 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -47,4 +48,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M5.3: default taint policy and monotonic tightening
+- unit M5.4: untrusted output scanning and spotlighting

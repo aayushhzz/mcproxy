@@ -95,7 +95,7 @@ Demo check: curl with a wrong-audience token gets 401 with `resource_metadata`; 
 - [x] M5.1 Run state, taint labels, TTL, `_meta` taint on results | reqs: FR-TNT-1, FR-TNT-6, FR-TNT-7 | tests: untrusted_output_taints_run, run_taint_expires, result_meta_carries_taint
 - [x] M5.2 Content fingerprints with bounded LRU | reqs: FR-TNT-2, FR-TNT-3 | tests: fingerprint_matches_copied_text, fingerprint_ignores_unrelated_text, fingerprints_bounded_lru
 - [x] M5.3 Default taint policy, taint only tightens | reqs: FR-TNT-4, FR-TNT-5 | tests: sensitive_to_egress_denied, untrusted_run_sink_needs_approval, taint_never_loosens
-- [ ] M5.4 Output scanning and spotlighting for untrusted backends | reqs: FR-SCAN-3 | tests: untrusted_output_scanned, spotlight_wraps_and_strips
+- [x] M5.4 Output scanning and spotlighting for untrusted backends | reqs: FR-SCAN-3 | tests: untrusted_output_scanned, spotlight_wraps_and_strips
 - [ ] M5.5 Approval queue, blocking with progress, admin API and CLI | reqs: FR-HITL-1, FR-HITL-2, FR-HITL-3, FR-HITL-6 | tests: approval_blocks_until_decided, approval_timeout_denies, admin_rejects_mcp_token
 - [ ] M5.6 Single-use, args-bound approvals and run-scoped remember | reqs: FR-HITL-4, FR-HITL-5 | tests: approval_single_use, approval_bound_to_args, remember_run_scoped
 - [ ] M5.7 Rate limits, run budgets, loop detection | reqs: FR-LIM-1, FR-LIM-2, FR-LIM-3 | tests: rate_limit_retry_after, budget_exhausted_blocks_run, loop_detected_after_threshold
