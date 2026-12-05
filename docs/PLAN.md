@@ -98,7 +98,7 @@ Demo check: curl with a wrong-audience token gets 401 with `resource_metadata`; 
 - [x] M5.4 Output scanning and spotlighting for untrusted backends | reqs: FR-SCAN-3 | tests: untrusted_output_scanned, spotlight_wraps_and_strips
 - [x] M5.5 Approval queue, blocking with progress, admin API and CLI | reqs: FR-HITL-1, FR-HITL-2, FR-HITL-3, FR-HITL-6 | tests: approval_blocks_until_decided, approval_timeout_denies, admin_rejects_mcp_token
 - [x] M5.6 Single-use, args-bound approvals and run-scoped remember | reqs: FR-HITL-4, FR-HITL-5 | tests: approval_single_use, approval_bound_to_args, remember_run_scoped
-- [ ] M5.7 Rate limits, run budgets, loop detection | reqs: FR-LIM-1, FR-LIM-2, FR-LIM-3 | tests: rate_limit_retry_after, budget_exhausted_blocks_run, loop_detected_after_threshold
+- [x] M5.7 Rate limits, run budgets, loop detection | reqs: FR-LIM-1, FR-LIM-2, FR-LIM-3 | tests: rate_limit_retry_after, budget_exhausted_blocks_run, loop_detected_after_threshold
 - [ ] M5.8 Timeouts with cancel, circuit breakers, result size cap | reqs: FR-LIM-4, FR-LIM-5, FR-LIM-6, NFR-REL-1 | tests: timeout_sends_cancel, breaker_opens_and_half_opens, oversized_result_rejected, failing_backend_isolated
 
 Demo check: fetch an injected page, then try `web__http_post`; the call waits; `mcproxy approvals deny` ends it.
