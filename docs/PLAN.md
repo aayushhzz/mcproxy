@@ -93,7 +93,7 @@ Demo check: curl with a wrong-audience token gets 401 with `resource_metadata`; 
 ## M5 Taint, HITL and limits
 
 - [x] M5.1 Run state, taint labels, TTL, `_meta` taint on results | reqs: FR-TNT-1, FR-TNT-6, FR-TNT-7 | tests: untrusted_output_taints_run, run_taint_expires, result_meta_carries_taint
-- [ ] M5.2 Content fingerprints with bounded LRU | reqs: FR-TNT-2, FR-TNT-3 | tests: fingerprint_matches_copied_text, fingerprint_ignores_unrelated_text, fingerprints_bounded_lru
+- [x] M5.2 Content fingerprints with bounded LRU | reqs: FR-TNT-2, FR-TNT-3 | tests: fingerprint_matches_copied_text, fingerprint_ignores_unrelated_text, fingerprints_bounded_lru
 - [ ] M5.3 Default taint policy, taint only tightens | reqs: FR-TNT-4, FR-TNT-5 | tests: sensitive_to_egress_denied, untrusted_run_sink_needs_approval, taint_never_loosens
 - [ ] M5.4 Output scanning and spotlighting for untrusted backends | reqs: FR-SCAN-3 | tests: untrusted_output_scanned, spotlight_wraps_and_strips
 - [ ] M5.5 Approval queue, blocking with progress, admin API and CLI | reqs: FR-HITL-1, FR-HITL-2, FR-HITL-3, FR-HITL-6 | tests: approval_blocks_until_decided, approval_timeout_denies, admin_rejects_mcp_token

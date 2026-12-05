@@ -26,9 +26,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M4.4 Streamable HTTP backend client (`HttpBackendClient`) + `BackendCredentialProvider` (`none`, `bearer_env`, cached `oauth_client_credentials`), unified `BackendClient` enum, and `HttpServer` `tools/list`+`tools/call` routing (never forwarding inbound `Authorization`); tests `inbound_token_never_forwarded`, `client_credentials_token_cached` red then green; checks.sh green.
 - M4.5 Dev-only `mcproxy token mint --dev` (refuses without `--dev` or HS256 key) and `mcproxy serve` CLI; test `token_mint_requires_dev_flag` red then green; checks.sh green.
 - M5.1 Run taint state (`taint::TaintTracker` with `Untrusted`/`Sensitive` labels, idle TTL expiration, operator clear) and `attach_taint_meta` (`_meta["mcproxy/taint"]`); tests `untrusted_output_taints_run`, `run_taint_expires`, `result_meta_carries_taint` red then green; checks.sh green.
+- M5.2 Normalized 32-char rolling content fingerprints (stride 8 on output, stride 1 on args) with bounded-LRU eviction (`BoundedFingerprintLru`, `TaintTracker::check_args`); tests `fingerprint_matches_copied_text`, `fingerprint_ignores_unrelated_text`, `fingerprints_bounded_lru` red then green; checks.sh green.
 
 ## current
-- next: M5.2 (M0.1 is manual, left for a human)
+- next: M5.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -45,4 +46,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M5.1: run taint state, TTL expiry, result _meta taint
+- unit M5.2: content fingerprints with bounded LRU eviction

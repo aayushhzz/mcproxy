@@ -1,6 +1,6 @@
-//! Run-level taint tracking, content fingerprints, and egress guardrails (FR-TNT-1..FR-TNT-7).
+//! Run-level taint tracking, bounded-LRU content fingerprints, and egress guardrails (FR-TNT-1..FR-TNT-7).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,9 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::config::{RiskClass, TrustLevel};
+
+const FINGERPRINT_WINDOW: usize = 32;
+const FINGERPRINT_STRIDE: usize = 8;
 
 /// Integrity and confidentiality taint labels (SPEC §3, FR-TNT-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -26,12 +29,99 @@ impl TaintLabel {
     }
 }
 
+/// Bounded-capacity LRU map from 64-bit content fingerprint to taint labels (FR-TNT-2).
+/// Raw content is never stored.
+struct BoundedFingerprintLru {
+    capacity: usize,
+    epoch: u64,
+    order: VecDeque<(u64, u64)>,
+    map: HashMap<u64, (BTreeSet<TaintLabel>, u64)>,
+}
+
+impl BoundedFingerprintLru {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            epoch: 0,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn insert(&mut self, fp: u64, label: TaintLabel) {
+        if self.capacity == 0 {
+            return;
+        }
+        self.epoch += 1;
+        let current_epoch = self.epoch;
+        let entry = self
+            .map
+            .entry(fp)
+            .or_insert_with(|| (BTreeSet::new(), current_epoch));
+        entry.0.insert(label);
+        entry.1 = current_epoch;
+        self.order.push_back((fp, current_epoch));
+
+        while self.map.len() > self.capacity {
+            let Some((old_fp, old_gen)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .map
+                .get(&old_fp)
+                .is_some_and(|(_, latest_gen)| *latest_gen == old_gen)
+            {
+                self.map.remove(&old_fp);
+            }
+        }
+    }
+
+    fn get_labels(&self, fp: u64) -> Option<&BTreeSet<TaintLabel>> {
+        self.map.get(&fp).map(|(labels, _)| labels)
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.map.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 struct RunTaintState {
     labels: BTreeSet<TaintLabel>,
+    fingerprints: BoundedFingerprintLru,
     last_active: Instant,
 }
 
-/// In-process per-run taint tracker with idle TTL expiration (FR-TNT-1, FR-TNT-6).
+/// Result of checking a sink tool's arguments against a run's taint state (FR-TNT-3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TaintMatchReport {
+    pub run_labels: Vec<TaintLabel>,
+    pub matched_by_label: BTreeMap<TaintLabel, usize>,
+}
+
+impl TaintMatchReport {
+    pub fn matches_for(&self, label: TaintLabel) -> usize {
+        self.matched_by_label.get(&label).copied().unwrap_or(0)
+    }
+
+    pub fn has_content_match(&self, label: TaintLabel, min_matches: usize) -> bool {
+        self.matches_for(label) >= min_matches
+    }
+
+    pub fn has_run_label(&self, label: TaintLabel) -> bool {
+        self.run_labels.contains(&label)
+    }
+
+    pub fn total_matches(&self) -> usize {
+        self.matched_by_label.values().sum()
+    }
+}
+
+/// In-process per-run taint tracker with idle TTL expiration and bounded-LRU fingerprints.
 pub struct TaintTracker {
     runs: Mutex<HashMap<String, RunTaintState>>,
     run_ttl: Duration,
@@ -83,7 +173,7 @@ impl TaintTracker {
         trust: TrustLevel,
         sensitive_backend: bool,
         risk_class: RiskClass,
-        _result: &Value,
+        result: &Value,
         now: Instant,
     ) -> Vec<TaintLabel> {
         let mut added = BTreeSet::new();
@@ -97,20 +187,34 @@ impl TaintTracker {
             return Vec::new();
         }
 
+        let mut texts = Vec::new();
+        collect_strings(result, &mut texts);
+
         let mut runs = self.runs.lock().expect("taint lock");
         let entry = runs
             .entry(run_id.to_string())
             .or_insert_with(|| RunTaintState {
                 labels: BTreeSet::new(),
+                fingerprints: BoundedFingerprintLru::new(self.max_fingerprints_per_run),
                 last_active: now,
             });
         if now.duration_since(entry.last_active) >= self.run_ttl {
             entry.labels.clear();
+            entry.fingerprints.clear();
         }
         entry.last_active = now;
         for &l in &added {
             entry.labels.insert(l);
         }
+
+        for text in texts {
+            for fp in extract_fingerprints(&text, FINGERPRINT_STRIDE) {
+                for &l in &added {
+                    entry.fingerprints.insert(fp, l);
+                }
+            }
+        }
+
         added.into_iter().collect()
     }
 
@@ -132,9 +236,129 @@ impl TaintTracker {
         entry.labels.iter().copied().collect()
     }
 
+    /// Number of distinct fingerprints currently stored for `run_id`.
+    pub fn fingerprint_count(&self, run_id: &str) -> usize {
+        self.runs
+            .lock()
+            .expect("taint lock")
+            .get(run_id)
+            .map(|r| r.fingerprints.len())
+            .unwrap_or(0)
+    }
+
+    /// Check `args` against `run_id`'s taint labels and stored content fingerprints (FR-TNT-3).
+    pub fn check_args(&self, run_id: &str, args: &Value) -> TaintMatchReport {
+        self.check_args_at(run_id, args, Instant::now())
+    }
+
+    pub fn check_args_at(&self, run_id: &str, args: &Value, now: Instant) -> TaintMatchReport {
+        let mut runs = self.runs.lock().expect("taint lock");
+        let Some(entry) = runs.get(run_id) else {
+            return TaintMatchReport::default();
+        };
+        if now.duration_since(entry.last_active) >= self.run_ttl {
+            runs.remove(run_id);
+            return TaintMatchReport::default();
+        }
+
+        let run_labels: Vec<TaintLabel> = entry.labels.iter().copied().collect();
+        let mut arg_strings = Vec::new();
+        collect_strings(args, &mut arg_strings);
+
+        // Count distinct stored fingerprints matched in any argument string (stride = 1 for offset invariance).
+        let mut seen_per_label: BTreeMap<TaintLabel, HashSet<u64>> = BTreeMap::new();
+        for s in arg_strings {
+            for fp in extract_fingerprints(&s, 1) {
+                if let Some(labels) = entry.fingerprints.get_labels(fp) {
+                    for &l in labels {
+                        seen_per_label.entry(l).or_default().insert(fp);
+                    }
+                }
+            }
+        }
+
+        let matched_by_label = seen_per_label
+            .into_iter()
+            .map(|(l, set)| (l, set.len()))
+            .collect();
+
+        TaintMatchReport {
+            run_labels,
+            matched_by_label,
+        }
+    }
+
     /// Clear all taint state for `run_id` (admin API clear, FR-TNT-6).
     pub fn clear_run(&self, run_id: &str) {
         self.runs.lock().expect("taint lock").remove(run_id);
+    }
+}
+
+/// Normalize text: lowercase and collapse consecutive whitespace into single ASCII spaces (FR-TNT-2).
+pub fn normalize_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_ws = true;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            in_ws = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Extract 64-bit FNV-1a hashes over 32-character windows sampled every `stride` characters.
+pub fn extract_fingerprints(input: &str, stride: usize) -> Vec<u64> {
+    let normalized = normalize_text(input);
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() < FINGERPRINT_WINDOW || stride == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + FINGERPRINT_WINDOW <= chars.len() {
+        out.push(fnv1a_window(&chars[i..i + FINGERPRINT_WINDOW]));
+        i += stride;
+    }
+    out
+}
+
+fn fnv1a_window(window: &[char]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &ch in window {
+        let mut buf = [0u8; 4];
+        for &b in ch.encode_utf8(&mut buf).as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn collect_strings(val: &Value, out: &mut Vec<String>) {
+    match val {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(arr) => {
+            for item in arr {
+                collect_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_strings(v, out);
+            }
+        }
+        _ => {}
     }
 }
 
