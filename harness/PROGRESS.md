@@ -25,9 +25,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M4.3 128-bit random URL-safe `Mcp-Session-Id` (`generate_session_id`) bound to creating `Principal`, returning 404 on unknown or foreign session; tests `session_bound_to_principal`, `session_ids_are_random` red then green; checks.sh green.
 - M4.4 Streamable HTTP backend client (`HttpBackendClient`) + `BackendCredentialProvider` (`none`, `bearer_env`, cached `oauth_client_credentials`), unified `BackendClient` enum, and `HttpServer` `tools/list`+`tools/call` routing (never forwarding inbound `Authorization`); tests `inbound_token_never_forwarded`, `client_credentials_token_cached` red then green; checks.sh green.
 - M4.5 Dev-only `mcproxy token mint --dev` (refuses without `--dev` or HS256 key) and `mcproxy serve` CLI; test `token_mint_requires_dev_flag` red then green; checks.sh green.
+- M5.1 Run taint state (`taint::TaintTracker` with `Untrusted`/`Sensitive` labels, idle TTL expiration, operator clear) and `attach_taint_meta` (`_meta["mcproxy/taint"]`); tests `untrusted_output_taints_run`, `run_taint_expires`, `result_meta_carries_taint` red then green; checks.sh green.
 
 ## current
-- next: M5.1 (M4 HTTP ingress and identity complete; M0.1 is manual, left for a human)
+- next: M5.2 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -44,4 +45,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M4.5: dev-only token mint and serve CLI
+- unit M5.1: run taint state, TTL expiry, result _meta taint
