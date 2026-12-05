@@ -16,7 +16,6 @@ mcproxy: Rust MCP security and observability proxy. Spec: `docs/SPEC.md`. Plan: 
 
 ### Rules
 - Tests first; use the exact test names on the unit. Never tick a unit whose tests you did not write and run.
-- Fixtures: a unit creates every fixture its named tests read (e.g. `examples/demo.toml`) in the same unit, inside contract scope; never assume an earlier unit made it.
 - Security stages fail closed (SPEC D9). No `unsafe`. Only SPEC §10 dependencies.
 - Never log raw tool arguments, results or tokens.
 
