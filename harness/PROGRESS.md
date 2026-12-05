@@ -18,9 +18,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M3.1 Canonical JSON serializer (`canonical_json`, `canonical_tool_metadata`, `canonical_tool_json`) and SHA-256 tool pinning (`pin_hash`, `sha256_hex`) in `crates/mcproxy/src/pin.rs`; tests `canonical_json_key_order_independent`, `pin_hash_changes_on_description_edit` red then green; checks.sh green.
 - M3.2 `Lockfile` (`mcproxy.lock` TOML persistence), `FieldDiff`/`diff_tool_metadata`, and `check_tool_pin` for `locked`/`tofu`/`audit` modes; tests `lockfile_roundtrip`, `tofu_pins_first_sighting`, `locked_hides_unpinned_tool` red then green; checks.sh green.
 - M3.3 Wired `Lockfile` into `StdioServer::with_lockfile`: serves pinned canonical metadata on `tools/list`, enforces pin check on every `tools/call` (`-32001 tool_drift`/`tool_unpinned`), and re-fetches + re-checks pins on `notifications/tools/list_changed` (forwarding only when host-visible list changes); tests `drift_hides_tool_and_rejects_call`, `host_sees_pinned_metadata`, `list_changed_triggers_recheck` red then green; checks.sh green.
+- M3.4 Deterministic metadata scanner (`crates/mcproxy/src/scan.rs`): instruction phrases, hidden Unicode (zero-width/bidi/tag), tool shadowing, sensitive references, URLs, encoded blobs, length cap, and `should_block` (`high`/`medium`/`never`); tests `scan_flags_instruction_phrases`, `scan_flags_hidden_unicode`, `scan_flags_tool_shadowing`, `scan_block_on_threshold` red then green; checks.sh green.
 
 ## current
-- next: M3.4 (M0.1 is manual, left for a human)
+- next: M3.5 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -37,4 +38,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M3.3: drift enforcement, pinned metadata serving, list_changed re-check
+- unit M3.4: deterministic metadata scanner and block_on threshold

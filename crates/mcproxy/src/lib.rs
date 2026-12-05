@@ -7,6 +7,7 @@ pub mod config;
 pub mod jsonrpc;
 pub mod pin;
 pub mod policy;
+pub mod scan;
 pub mod transport;
 
 /// Crate version, exposed for `mcproxy --version` and audit records.
