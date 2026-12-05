@@ -1,5 +1,6 @@
 //! Streamable HTTP client front with JWT auth and RFC 9728 metadata (FR-PROTO-2, FR-ING-*).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,17 +9,26 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response as HttpResponse};
 use axum::routing::{get, post};
+use rand::Rng;
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 
 use crate::auth::{AuthError, JwtValidator, Principal};
 use crate::backend::BackendRegistry;
 use crate::config::Config;
-use crate::jsonrpc::{self, ErrorObject, Message, Request, Response, codes};
+use crate::jsonrpc::{self, ErrorObject, Message, Request, Response, ResponsePayload, codes};
 use crate::policy::{PolicyCompileError, PolicyEngine};
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, negotiate_protocol_version};
 
 /// Maximum allowed HTTP request body size (4 MiB per SPEC §7).
 pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Generate a 128-bit random, URL-safe MCP session ID (FR-ING-6).
+pub fn generate_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
 
 /// Errors encountered while initializing `HttpServer`.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +42,7 @@ pub enum HttpInitError {
 struct HttpState {
     config: Config,
     jwt: Option<JwtValidator>,
+    sessions: Mutex<HashMap<String, Principal>>,
     _registry: Arc<BackendRegistry>,
     _policy: PolicyEngine,
 }
@@ -59,6 +70,7 @@ impl HttpServer {
             state: Arc::new(HttpState {
                 config,
                 jwt,
+                sessions: Mutex::new(HashMap::new()),
                 _registry: registry,
                 _policy: policy,
             }),
@@ -160,10 +172,25 @@ async fn handle_mcp_post(
     body: Bytes,
 ) -> HttpResponse {
     // FR-ING-1, FR-ING-7: authenticate every request; never rely on session alone.
-    let _principal = match authenticate_request(&state, &headers).await {
+    let principal = match authenticate_request(&state, &headers).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
+
+    // FR-ING-5: verify Mcp-Session-Id is bound to the authenticated principal.
+    if let Some(session_id) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        let sessions = state.sessions.lock().await;
+        match sessions.get(session_id) {
+            None => return (StatusCode::NOT_FOUND, "session not found").into_response(),
+            Some(owner) => {
+                if let Some(ref caller) = principal
+                    && (owner.agent_id != caller.agent_id || owner.user != caller.user)
+                {
+                    return (StatusCode::NOT_FOUND, "session not found").into_response();
+                }
+            }
+        }
+    }
 
     let text = match std::str::from_utf8(&body) {
         Ok(s) => s,
@@ -204,8 +231,19 @@ async fn handle_mcp_post(
             wants_sse,
         ),
         Message::Request(req) => {
+            let is_initialize = req.method == "initialize";
             let resp = dispatch_http_request(req);
-            rpc_response_http(resp, wants_sse)
+            let new_session_id =
+                if is_initialize && matches!(resp.payload, ResponsePayload::Result(_)) {
+                    let sid = generate_session_id();
+                    if let Some(p) = principal {
+                        state.sessions.lock().await.insert(sid.clone(), p);
+                    }
+                    Some(sid)
+                } else {
+                    None
+                };
+            rpc_response_http(resp, wants_sse, new_session_id.as_deref())
         }
     }
 }
@@ -262,16 +300,21 @@ fn rpc_error_http(
     err: ErrorObject,
     wants_sse: bool,
 ) -> HttpResponse {
-    rpc_response_http(Response::error(id, err), wants_sse)
+    rpc_response_http(Response::error(id, err), wants_sse, None)
 }
 
-fn rpc_response_http(resp: Response, wants_sse: bool) -> HttpResponse {
+fn rpc_response_http(resp: Response, wants_sse: bool, session_id: Option<&str>) -> HttpResponse {
     let payload = jsonrpc::encode_str(&Message::Response(resp)).unwrap_or_else(|_| "{}".into());
     let mut headers = HeaderMap::new();
     headers.insert(
         "mcp-protocol-version",
         HeaderValue::from_static(SUPPORTED_PROTOCOL_VERSIONS[0]),
     );
+    if let Some(sid) = session_id
+        && let Ok(val) = HeaderValue::from_str(sid)
+    {
+        headers.insert("mcp-session-id", val);
+    }
     if wants_sse {
         headers.insert(
             header::CONTENT_TYPE,
