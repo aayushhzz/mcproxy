@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use mcproxy::auth::mint_hs256_token;
 use mcproxy::backend::{BackendRegistry, namespace_tool};
 use mcproxy::pin::{Lockfile, canonical_tool_metadata, diff_tool_metadata, pin_hash};
 use mcproxy::policy::{EvalContext, PolicyEngine};
@@ -49,6 +50,42 @@ enum Command {
     Pins {
         #[command(subcommand)]
         action: PinsCommand,
+    },
+    /// Run mcproxy as a Streamable HTTP server (FR-CFG-4).
+    Serve {
+        /// Path to the TOML configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Optional path to mcproxy.lock.
+        #[arg(long, default_value = "mcproxy.lock")]
+        lockfile: PathBuf,
+    },
+    /// Dev-only JWT helper commands (FR-CFG-4).
+    Token {
+        #[command(subcommand)]
+        action: TokenCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Mint a dev HS256 JWT (refuses unless --dev and an HS256 key are configured).
+    Mint {
+        /// Explicitly opt in to dev-only token minting.
+        #[arg(long, default_value_t = false)]
+        dev: bool,
+        /// Path to the TOML configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Agent ID to place in the configured agent claim.
+        #[arg(long)]
+        agent: String,
+        /// Optional subject (`sub`).
+        #[arg(long)]
+        sub: Option<String>,
+        /// Lifetime in seconds (default 3600).
+        #[arg(long, default_value_t = 3600)]
+        ttl_secs: u64,
     },
 }
 
@@ -241,6 +278,129 @@ fn main() -> ExitCode {
             }
         },
         Command::Pins { action } => handle_pins(action),
+        Command::Serve { config, lockfile } => handle_serve(config, lockfile),
+        Command::Token { action } => handle_token(action),
+    }
+}
+
+fn handle_serve(config: PathBuf, lockfile: PathBuf) -> ExitCode {
+    let cfg = match mcproxy::config::load_file(&config) {
+        Ok(c) => c,
+        Err(errors) => {
+            for err in errors {
+                eprintln!("{err}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let listen = cfg
+        .server
+        .listen
+        .clone()
+        .unwrap_or_else(|| "127.0.0.1:8787".to_string());
+    let lock = match Lockfile::load_or_default(&lockfile) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    rt.block_on(async move {
+        let server =
+            match mcproxy::transport::http::HttpServer::new_with_lockfile(cfg, None, lock).await {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        let listener = match tokio::net::TcpListener::bind(&listen).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("failed to bind {listen}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(e) = axum::serve(listener, server.router()).await {
+            eprintln!("http server error: {e}");
+            return ExitCode::FAILURE;
+        }
+        ExitCode::SUCCESS
+    })
+}
+
+fn handle_token(action: TokenCommand) -> ExitCode {
+    match action {
+        TokenCommand::Mint {
+            dev,
+            config,
+            agent,
+            sub,
+            ttl_secs,
+        } => {
+            if !dev {
+                eprintln!("refusing to mint token: pass --dev (dev-only command)");
+                return ExitCode::FAILURE;
+            }
+            let cfg = match mcproxy::config::load_file(&config) {
+                Ok(c) => c,
+                Err(errors) => {
+                    for err in errors {
+                        eprintln!("{err}");
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(jwt_cfg) = &cfg.ingress.jwt else {
+                eprintln!("refusing to mint token: [ingress.jwt] is not configured");
+                return ExitCode::FAILURE;
+            };
+            let Some(env_name) = &jwt_cfg.hs256_key_env else {
+                eprintln!("refusing to mint token: [ingress.jwt] hs256_key_env is not configured");
+                return ExitCode::FAILURE;
+            };
+            let Ok(secret) = std::env::var(env_name) else {
+                eprintln!("refusing to mint token: env var {env_name} is not set");
+                return ExitCode::FAILURE;
+            };
+            if secret.is_empty() {
+                eprintln!("refusing to mint token: env var {env_name} is empty");
+                return ExitCode::FAILURE;
+            }
+            let Some(aud) = cfg.server.resource_uri.as_deref() else {
+                eprintln!("refusing to mint token: server.resource_uri is not configured");
+                return ExitCode::FAILURE;
+            };
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut claims = serde_json::Map::new();
+            claims.insert("iss".into(), Value::String(jwt_cfg.issuer.clone()));
+            claims.insert("aud".into(), Value::String(aud.to_string()));
+            claims.insert(jwt_cfg.agent_claim.clone(), Value::String(agent.clone()));
+            claims.insert("sub".into(), Value::String(sub.unwrap_or(agent)));
+            claims.insert("iat".into(), json!(now));
+            claims.insert("exp".into(), json!(now + ttl_secs));
+
+            match mint_hs256_token(secret.as_bytes(), &Value::Object(claims)) {
+                Ok(tok) => {
+                    println!("{tok}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("failed to mint token: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }
 

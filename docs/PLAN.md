@@ -86,7 +86,7 @@ Demo check: flip a mock tool's description; the host's tool list drops it and th
 - [x] M4.2 JWT validation (HS256 dev, JWKS), audience binding, RFC 9728 metadata, per-request auth | reqs: FR-ING-1, FR-ING-2, FR-ING-3, FR-ING-7 | tests: jwt_wrong_audience_401, jwt_expired_401, unauthorized_has_resource_metadata, unknown_agent_403, every_request_reauthenticated
 - [x] M4.3 Sessions bound to principals, random ids | reqs: FR-ING-5, FR-ING-6 | tests: session_bound_to_principal, session_ids_are_random
 - [x] M4.4 HTTP backend transport and backend credentials, no passthrough | reqs: FR-BE-3 | tests: inbound_token_never_forwarded, client_credentials_token_cached
-- [ ] M4.5 Dev-only `token mint` | reqs: FR-CFG-4 | tests: token_mint_requires_dev_flag
+- [x] M4.5 Dev-only `token mint` | reqs: FR-CFG-4 | tests: token_mint_requires_dev_flag
 
 Demo check: curl with a wrong-audience token gets 401 with `resource_metadata`; a right token lists tools.
 
