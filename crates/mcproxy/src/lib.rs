@@ -1,6 +1,7 @@
 //! mcproxy: scoped MCP security and observability proxy. See docs/SPEC.md.
 #![forbid(unsafe_code)]
 
+pub mod approval;
 pub mod auth;
 pub mod backend;
 pub mod config;

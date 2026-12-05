@@ -29,9 +29,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M5.2 Normalized 32-char rolling content fingerprints (stride 8 on output, stride 1 on args) with bounded-LRU eviction (`BoundedFingerprintLru`, `TaintTracker::check_args`); tests `fingerprint_matches_copied_text`, `fingerprint_ignores_unrelated_text`, `fingerprints_bounded_lru` red then green; checks.sh green.
 - M5.3 Default taint policy (`apply_taint_policy`: `taint_sensitive_egress` deny, `taint_untrusted_sink` approve, `taint_untrusted_content_to_sink` approve, strictly monotonic tightening); tests `sensitive_to_egress_denied`, `untrusted_run_sink_needs_approval`, `taint_never_loosens` red then green; checks.sh green.
 - M5.4 Untrusted backend output scanning and spotlighting (`scan::process_tool_output`: strips hidden Unicode and wraps text in `<untrusted-tool-output source="...">...</untrusted-tool-output>` only when `spotlight = true`); tests `untrusted_output_scanned`, `spotlight_wraps_and_strips` red then green; checks.sh green.
+- M5.5 HITL approval queue (`approval::ApprovalQueue` with blocking wait, periodic progress ticks, timeout deny), local admin API (`admin_router`, rejecting MCP tokens with 401), and `mcproxy approvals list|show|approve|deny` CLI; tests `approval_blocks_until_decided`, `approval_timeout_denies`, `admin_rejects_mcp_token` red then green; checks.sh green.
 
 ## current
-- next: M5.5 (M0.1 is manual, left for a human)
+- next: M5.6 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -48,4 +49,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M5.4: untrusted output scanning and spotlighting
+- unit M5.5: HITL approval queue, admin API, and approvals CLI

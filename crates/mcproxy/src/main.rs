@@ -65,6 +65,52 @@ enum Command {
         #[command(subcommand)]
         action: TokenCommand,
     },
+    /// Human-in-the-loop approval CLI (FR-HITL-3, FR-CFG-4).
+    Approvals {
+        #[command(subcommand)]
+        action: ApprovalsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ApprovalsCommand {
+    /// List pending approvals from the admin API.
+    List {
+        #[arg(long, default_value = "http://127.0.0.1:8788")]
+        admin_url: String,
+        #[arg(long, default_value = "MCPROXY_ADMIN_TOKEN")]
+        token_env: String,
+    },
+    /// Show one pending approval by ID.
+    Show {
+        id: String,
+        #[arg(long, default_value = "http://127.0.0.1:8788")]
+        admin_url: String,
+        #[arg(long, default_value = "MCPROXY_ADMIN_TOKEN")]
+        token_env: String,
+    },
+    /// Approve a pending call.
+    Approve {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, default_value_t = false)]
+        remember_run: bool,
+        #[arg(long, default_value = "http://127.0.0.1:8788")]
+        admin_url: String,
+        #[arg(long, default_value = "MCPROXY_ADMIN_TOKEN")]
+        token_env: String,
+    },
+    /// Deny a pending call.
+    Deny {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, default_value = "http://127.0.0.1:8788")]
+        admin_url: String,
+        #[arg(long, default_value = "MCPROXY_ADMIN_TOKEN")]
+        token_env: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -280,7 +326,99 @@ fn main() -> ExitCode {
         Command::Pins { action } => handle_pins(action),
         Command::Serve { config, lockfile } => handle_serve(config, lockfile),
         Command::Token { action } => handle_token(action),
+        Command::Approvals { action } => handle_approvals(action),
     }
+}
+
+fn handle_approvals(action: ApprovalsCommand) -> ExitCode {
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    rt.block_on(async move {
+        let client = reqwest::Client::new();
+        let (method, url, token_env, body) = match action {
+            ApprovalsCommand::List {
+                admin_url,
+                token_env,
+            } => (
+                "GET",
+                format!("{admin_url}/admin/approvals"),
+                token_env,
+                None,
+            ),
+            ApprovalsCommand::Show {
+                id,
+                admin_url,
+                token_env,
+            } => (
+                "GET",
+                format!("{admin_url}/admin/approvals/{id}"),
+                token_env,
+                None,
+            ),
+            ApprovalsCommand::Approve {
+                id,
+                reason,
+                remember_run,
+                admin_url,
+                token_env,
+            } => (
+                "POST",
+                format!("{admin_url}/admin/approvals/{id}/approve"),
+                token_env,
+                Some(json!({
+                    "reason": reason,
+                    "remember": if remember_run { Some("run") } else { None::<&str> }
+                })),
+            ),
+            ApprovalsCommand::Deny {
+                id,
+                reason,
+                admin_url,
+                token_env,
+            } => (
+                "POST",
+                format!("{admin_url}/admin/approvals/{id}/deny"),
+                token_env,
+                Some(json!({ "reason": reason })),
+            ),
+        };
+
+        let Ok(token) = std::env::var(&token_env) else {
+            eprintln!("missing admin token env var {token_env}");
+            return ExitCode::FAILURE;
+        };
+        let mut req = if method == "GET" {
+            client.get(&url)
+        } else {
+            client.post(&url)
+        };
+        req = req.bearer_auth(token);
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("admin API error ({status}): {text}");
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => {
+                eprintln!("admin API request failed: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    })
 }
 
 fn handle_serve(config: PathBuf, lockfile: PathBuf) -> ExitCode {
