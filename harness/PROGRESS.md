@@ -21,9 +21,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M3.4 Deterministic metadata scanner (`crates/mcproxy/src/scan.rs`): instruction phrases, hidden Unicode (zero-width/bidi/tag), tool shadowing, sensitive references, URLs, encoded blobs, length cap, and `should_block` (`high`/`medium`/`never`); tests `scan_flags_instruction_phrases`, `scan_flags_hidden_unicode`, `scan_flags_tool_shadowing`, `scan_block_on_threshold` red then green; checks.sh green.
 - M3.5 `mcproxy pins` CLI (`list`, `diff`, `approve`, `approve-all`, `revoke`) with metadata scan findings and `--yes` gate on high-severity findings; tests `pins_approve_requires_yes_on_high`, `pins_diff_shows_field_changes` red then green; checks.sh green.
 - M4.1 Streamable HTTP front (`crates/mcproxy/src/transport/http.rs`, `POST /mcp`, JSON and SSE responses, `MCP-Protocol-Version` header, 4 MiB `DefaultBodyLimit` → 413); tests `http_post_json_response`, `http_sse_response`, `http_body_limit_413` red then green; checks.sh green.
+- M4.2 JWT validation (`auth::JwtValidator` with HS256 + JWKS caching, RFC 8707 `aud` binding, 60 s leeway, `azp`/`client_id`/`sub` principal, unknown agent → 403), RFC 9728 `/.well-known/oauth-protected-resource`, `WWW-Authenticate: Bearer resource_metadata="..."` on 401, and per-request auth; tests `jwt_wrong_audience_401`, `jwt_expired_401`, `unauthorized_has_resource_metadata`, `unknown_agent_403`, `every_request_reauthenticated` red then green; checks.sh green.
 
 ## current
-- next: M4.2 (M0.1 is manual, left for a human)
+- next: M4.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -40,4 +41,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M4.1: Streamable HTTP front with JSON/SSE responses and 4 MiB body limit
+- unit M4.2: JWT validation, RFC 8707/9728 metadata, per-request auth

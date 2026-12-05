@@ -1,4 +1,4 @@
-//! Streamable HTTP client front (FR-PROTO-2, FR-ING-*).
+//! Streamable HTTP client front with JWT auth and RFC 9728 metadata (FR-PROTO-2, FR-ING-*).
 
 use std::sync::Arc;
 
@@ -7,9 +7,10 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response as HttpResponse};
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 
+use crate::auth::{AuthError, JwtValidator, Principal};
 use crate::backend::BackendRegistry;
 use crate::config::Config;
 use crate::jsonrpc::{self, ErrorObject, Message, Request, Response, codes};
@@ -24,10 +25,13 @@ pub const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub enum HttpInitError {
     #[error(transparent)]
     Policy(#[from] PolicyCompileError),
+    #[error(transparent)]
+    Auth(#[from] AuthError),
 }
 
 struct HttpState {
-    _config: Config,
+    config: Config,
+    jwt: Option<JwtValidator>,
     _registry: Arc<BackendRegistry>,
     _policy: PolicyEngine,
 }
@@ -38,33 +42,129 @@ pub struct HttpServer {
 }
 
 impl HttpServer {
-    /// Build an `HttpServer` from validated config and start configured backends.
+    /// Build an `HttpServer` from validated config, reading HS256 key from env if configured.
     pub async fn new(config: Config) -> Result<Self, HttpInitError> {
+        Self::new_with_hs256_secret(config, None).await
+    }
+
+    /// Build an `HttpServer` with an explicit HS256 signing secret (used in tests/dev).
+    pub async fn new_with_hs256_secret(
+        config: Config,
+        hs256_secret: Option<Vec<u8>>,
+    ) -> Result<Self, HttpInitError> {
         let policy = PolicyEngine::from_config(&config)?;
+        let jwt = JwtValidator::from_config(&config, hs256_secret)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
         Ok(Self {
             state: Arc::new(HttpState {
-                _config: config,
+                config,
+                jwt,
                 _registry: registry,
                 _policy: policy,
             }),
         })
     }
 
-    /// Build the Axum `Router` with 4 MiB body limit on `POST /mcp`.
+    /// Build the Axum `Router` with 4 MiB body limit on `POST /mcp` and RFC 9728 metadata.
     pub fn router(&self) -> Router {
         Router::new()
             .route("/mcp", post(handle_mcp_post))
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(handle_protected_resource_metadata),
+            )
             .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
 }
 
+fn resource_metadata_url(state: &HttpState) -> String {
+    if let Some(uri) = &state.config.server.resource_uri
+        && let Ok(parsed) = url::Url::parse(uri)
+    {
+        let origin = parsed.origin().ascii_serialization();
+        if origin != "null" {
+            return format!("{origin}/.well-known/oauth-protected-resource");
+        }
+    }
+    "/.well-known/oauth-protected-resource".to_string()
+}
+
+fn unauthorized_response(state: &HttpState) -> HttpResponse {
+    let meta_url = resource_metadata_url(state);
+    let mut headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{meta_url}\"")) {
+        headers.insert(header::WWW_AUTHENTICATE, val);
+    }
+    (StatusCode::UNAUTHORIZED, headers, "unauthorized").into_response()
+}
+
+async fn handle_protected_resource_metadata(State(state): State<Arc<HttpState>>) -> HttpResponse {
+    let resource = state.config.server.resource_uri.clone().unwrap_or_default();
+    let auth_servers: Vec<String> = state
+        .config
+        .ingress
+        .jwt
+        .as_ref()
+        .map(|j| vec![j.issuer.clone()])
+        .unwrap_or_default();
+
+    let body = json!({
+        "resource": resource,
+        "authorization_servers": auth_servers,
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["mcp:tools"],
+    });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+async fn authenticate_request(
+    state: &HttpState,
+    headers: &HeaderMap,
+) -> Result<Option<Principal>, HttpResponse> {
+    let Some(jwt) = &state.jwt else {
+        return Ok(None);
+    };
+
+    let Some(raw_auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(unauthorized_response(state));
+    };
+
+    let Some(token) = raw_auth.strip_prefix("Bearer ").map(str::trim) else {
+        return Err(unauthorized_response(state));
+    };
+    if token.is_empty() {
+        return Err(unauthorized_response(state));
+    }
+
+    match jwt.validate_bearer(token).await {
+        Ok(principal) => Ok(Some(principal)),
+        Err(AuthError::UnknownAgent(_)) => {
+            Err((StatusCode::FORBIDDEN, "unknown agent").into_response())
+        }
+        Err(_) => Err(unauthorized_response(state)),
+    }
+}
+
 async fn handle_mcp_post(
-    State(_state): State<Arc<HttpState>>,
+    State(state): State<Arc<HttpState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> HttpResponse {
+    // FR-ING-1, FR-ING-7: authenticate every request; never rely on session alone.
+    let _principal = match authenticate_request(&state, &headers).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
     let text = match std::str::from_utf8(&body) {
         Ok(s) => s,
         Err(_) => {
