@@ -1,0 +1,28 @@
+[ingress.stdio]
+agent_id = "claude-code-local"
+
+[[backends]]
+id = "fs"
+transport = { stdio = { command = "mock-mcp", args = [], env_allow = ["PATH"] } }
+trust = "trusted"
+sensitive = true
+pin_mode = "tofu"
+
+[[agents]]
+id = "claude-code-local"
+limits = { rps = 10, max_calls = 200, max_output_bytes = 5_000_000 }
+
+[[rules]]
+id = "allow-local-echo"
+agents = ["claude-code-local"]
+tools = ["fs__echo"]
+effect = "allow"
+
+[limits]
+approval_timeout = "120s"
+loop_threshold = 5
+breaker = { failure_threshold = 5, cooldown = "30s", probe_calls = 1 }
+
+[audit]
+path = "mcproxy-audit.jsonl"
+preview = false

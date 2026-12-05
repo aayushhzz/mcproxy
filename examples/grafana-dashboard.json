@@ -1,0 +1,49 @@
+{
+  "title": "mcproxy Security & Latency",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests by Method & Decision",
+      "targets": [{ "expr": "sum by (method, decision) (rate(mcproxy_requests_total[1m]))" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Blocked Calls by Reason",
+      "targets": [{ "expr": "sum by (reason) (rate(mcproxy_blocked_total[1m]))" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Pending HITL Approvals",
+      "targets": [{ "expr": "mcproxy_pending_approvals" }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Decision Duration (avg seconds)",
+      "targets": [{ "expr": "rate(mcproxy_decision_duration_seconds_sum[1m]) / rate(mcproxy_decision_duration_seconds_count[1m])" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Backend Latency (avg seconds)",
+      "targets": [{ "expr": "rate(mcproxy_backend_latency_seconds_sum[1m]) / rate(mcproxy_backend_latency_seconds_count[1m])" }]
+    },
+    {
+      "id": 6,
+      "type": "state-timeline",
+      "title": "Backend Circuit Breaker State (0=closed, 1=open, 2=half-open)",
+      "targets": [{ "expr": "mcproxy_breaker_state" }]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Output Bytes by Agent (est. tokens = bytes / 4)",
+      "targets": [{ "expr": "sum by (agent) (rate(mcproxy_output_bytes_total[1m]))" }]
+    }
+  ]
+}

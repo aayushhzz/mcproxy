@@ -43,9 +43,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M7.3 Implemented Red-team suite part 2 in `crates/mcproxy/tests/redteam.rs` (`rt_06_untrusted_to_egress`, `rt_07_sensitive_exfiltration`, `rt_08_token_passthrough_and_audience`, `rt_09_session_hijack`, `rt_14_approval_replay`, `rt_17_secret_redaction`, `rt_18_agent_cannot_approve`); checks.sh green.
 - M7.4 Implemented Red-team suite part 3 in `crates/mcproxy/tests/redteam.rs` (`rt_10_runaway_loop`, `rt_11_slow_failing_backend`, `rt_12_oversized_result`, `rt_15_audit_tamper`) — all 18 red-team scenarios RT-01..RT-18 green; checks.sh green.
 - M7.5 Added end-to-end localhost benchmark smoke test (`crates/mcproxy/tests/e2e_bench.rs`: `e2e_bench_smoke`) and `docs/BENCHMARKS.md`; checks.sh green.
+- M7.6 Added `README.md`, `examples/stdio-demo.toml`, `examples/docker-compose.yml`, `examples/grafana-dashboard.json`, non-blocking `cargo llvm-cov` CI job in `.github/workflows/ci.yml`, and `example_configs_validate`; checks.sh green.
 
 ## current
-- next: M7.6 (M0.1 and M7.7 are manual, left for a human)
+- All 41 automatable units (M0.2..M7.6) complete and green; only manual units M0.1 and M7.7 remain for a human.
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -62,4 +63,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M7.5: end-to-end benchmark harness and docs/BENCHMARKS.md
+- unit M7.6: README, examples, docker-compose, Grafana dashboard, CI coverage job

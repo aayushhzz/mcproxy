@@ -1,0 +1,30 @@
+services:
+  mcproxy:
+    image: rust:1.88-slim
+    working_dir: /app
+    volumes:
+      - ..:/app
+    command: ["cargo", "run", "--release", "-p", "mcproxy", "--", "serve", "--config", "examples/demo.toml"]
+    environment:
+      MCPROXY_ADMIN_TOKEN: "${MCPROXY_ADMIN_TOKEN:-dev-admin-token}"
+      WEB_MCP_TOKEN: "${WEB_MCP_TOKEN:-dev-web-token}"
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+      - "9464:9464"
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
