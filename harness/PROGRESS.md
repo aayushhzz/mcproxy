@@ -5,9 +5,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 ## done
 - M0.2 workspace hygiene: `#![forbid(unsafe_code)]` on mcproxy lib+bin, deny.toml, .github/workflows/ci.yml (checks.sh + cargo-deny); test crate_forbids_unsafe red then green; checks.sh green.
 - M0.3 config model, strict TOML parsing (`#[serde(deny_unknown_fields)]`), secret-literal rejection (`*_env` identifier check + TOML value scan + URL userinfo check), `check-config` CLI, `examples/demo.toml`; tests `config_example_parses`, `config_unknown_key_rejected`, `config_secret_literal_rejected` red then green; checks.sh green.
+- M0.4 JSON-RPC 2.0 codec (`crates/mcproxy/src/jsonrpc.rs`), line framing, strict envelope validation, SPEC §7 error codes + decision data helper; tests `jsonrpc_roundtrip_request`, `jsonrpc_rejects_invalid_version`, `jsonrpc_error_codes_match_spec` red then green; checks.sh green.
 
 ## current
-- next: M0.4 (M0.1 is manual, left for a human)
+- next: M1.1 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -15,6 +16,7 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M0.2: cargo-deny runs in CI only via EmbarkStudios/cargo-deny-action@v2 (`check advisories licenses`); it is a CI tool, not a crate dependency. Not installed locally, so deny.toml is unverified until the first CI run.
 - M0.3: added SPEC §10 crates `clap`, `humantime-serde`, `serde`, `serde_json`, `thiserror`, `toml` to `crates/mcproxy/Cargo.toml`; created `examples/demo.toml` matching SPEC §8 as the fixture for `config_example_parses`.
 - M0.3: `*_env` fields require valid `[A-Za-z_][A-Za-z0-9_]*` identifiers and reject known secret prefixes; non-`*_env` strings are scanned for secret literals and HTTP URLs reject embedded userinfo.
+- M0.4: `jsonrpc::decode_value` rejects batch arrays, non-`"2.0"` versions, null request IDs, non-structured `params`, and responses with both or neither `result`/`error`; `ErrorObject::with_decision` populates `data.{decision_id, rule_ids}` per SPEC §7.
 
 ## dead_ends
 - Running cargo directly in this session needs approval; used `bash harness/checks.sh` for red and green runs instead.
@@ -23,4 +25,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M0.3: config model, strict TOML parsing, check-config CLI
+- unit M0.4: JSON-RPC 2.0 codec and SPEC §7 error codes

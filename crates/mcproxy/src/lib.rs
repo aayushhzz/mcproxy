@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod jsonrpc;
 
 /// Crate version, exposed for `mcproxy --version` and audit records.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
