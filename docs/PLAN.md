@@ -54,7 +54,7 @@ That is a stdio-only proxy with policy, pinning, taint and approvals — the cor
 ## M1 Pass-through proxy
 
 - [x] M1.1 mock-mcp: scriptable stdio backend (tools, scripted mutations, delays, errors) | reqs: FR-PROTO-3 | tests: mock_lists_tools, mock_mutates_after_n_calls
-- [ ] M1.2 Backend stdio transport, clean env, isolated startup failures | reqs: FR-PROTO-3, FR-BE-4, FR-BE-5 | tests: backend_stdio_initialize, backend_env_is_scrubbed, backend_start_failure_is_isolated
+- [x] M1.2 Backend stdio transport, clean env, isolated startup failures | reqs: FR-PROTO-3, FR-BE-4, FR-BE-5 | tests: backend_stdio_initialize, backend_env_is_scrubbed, backend_start_failure_is_isolated
 - [ ] M1.3 Client stdio front, initialize and version negotiation, config principal | reqs: FR-PROTO-1, FR-PROTO-2, FR-ING-4 | tests: stdio_initialize_negotiates_version, stdio_rejects_unknown_version, stdio_principal_from_config
 - [ ] M1.4 Backend registry, namespacing, pagination, blocked non-tool methods | reqs: FR-BE-1, FR-BE-2, FR-PROTO-6, FR-PROTO-7 | tests: tools_namespaced_by_backend, separator_in_tool_name_rejected, tools_list_follows_cursors, resources_methods_blocked_by_default
 - [ ] M1.5 tools/call routing, id remapping, cancel and progress forwarding | reqs: FR-PROTO-5 | tests: call_routes_to_backend, concurrent_ids_do_not_collide, cancel_forwarded_to_backend

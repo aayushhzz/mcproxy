@@ -7,9 +7,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M0.3 config model, strict TOML parsing (`#[serde(deny_unknown_fields)]`), secret-literal rejection (`*_env` identifier check + TOML value scan + URL userinfo check), `check-config` CLI, `examples/demo.toml`; tests `config_example_parses`, `config_unknown_key_rejected`, `config_secret_literal_rejected` red then green; checks.sh green.
 - M0.4 JSON-RPC 2.0 codec (`crates/mcproxy/src/jsonrpc.rs`), line framing, strict envelope validation, SPEC §7 error codes + decision data helper; tests `jsonrpc_roundtrip_request`, `jsonrpc_rejects_invalid_version`, `jsonrpc_error_codes_match_spec` red then green; checks.sh green.
 - M1.1 `mock-mcp` scriptable stdio backend (`crates/mock-mcp/src/main.rs`) supporting JSON scenarios, cursor pagination, delays, errors, env echo, and call-count mutations with `list_changed` notifications; tests `mock_lists_tools`, `mock_mutates_after_n_calls` red then green; checks.sh green.
+- M1.2 Backend stdio transport (`crates/mcproxy/src/transport/stdio.rs`) with `env_clear` + `env_allow` + explicit `env`, async request/notification multiplexing, and `BackendRegistry` startup failure isolation (`crates/mcproxy/src/backend.rs`); tests `backend_stdio_initialize`, `backend_env_is_scrubbed`, `backend_start_failure_is_isolated` red then green; checks.sh green.
 
 ## current
-- next: M1.2 (M0.1 is manual, left for a human)
+- next: M1.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -26,4 +27,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M1.1: scriptable mock-mcp stdio backend
+- unit M1.2: backend stdio transport, scrubbed env, isolated startup failures
