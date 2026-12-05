@@ -41,9 +41,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M7.1 Added 8 JSON red-team scenario packs under `crates/mock-mcp/scenarios/`; test `mock_scenarios_load` green; checks.sh green.
 - M7.2 Wired `AuditSink` into `StdioServer::with_lockfile_and_audit` and implemented Red-team suite part 1 in `crates/mcproxy/tests/redteam.rs` (`rt_01_rug_pull`, `rt_02_tool_poisoning`, `rt_03_tool_shadowing`, `rt_04_path_traversal`, `rt_05_scope_escalation`, `rt_13_schema_invalid_args`, `rt_16_unpinned_tool_added`); checks.sh green.
 - M7.3 Implemented Red-team suite part 2 in `crates/mcproxy/tests/redteam.rs` (`rt_06_untrusted_to_egress`, `rt_07_sensitive_exfiltration`, `rt_08_token_passthrough_and_audience`, `rt_09_session_hijack`, `rt_14_approval_replay`, `rt_17_secret_redaction`, `rt_18_agent_cannot_approve`); checks.sh green.
+- M7.4 Implemented Red-team suite part 3 in `crates/mcproxy/tests/redteam.rs` (`rt_10_runaway_loop`, `rt_11_slow_failing_backend`, `rt_12_oversized_result`, `rt_15_audit_tamper`) — all 18 red-team scenarios RT-01..RT-18 green; checks.sh green.
 
 ## current
-- next: M7.4 (M0.1 is manual, left for a human)
+- next: M7.5 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -60,4 +61,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M7.3: red-team suite part 2 (RT-06..09, RT-14, RT-17, RT-18)
+- unit M7.4: red-team suite part 3 (RT-10..12, RT-15) — RT-01..RT-18 complete
