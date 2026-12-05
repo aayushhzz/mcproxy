@@ -239,6 +239,21 @@ impl ApprovalQueue {
             .expect("remembered lock")
             .retain(|(_, r, _, _)| r != run_id);
     }
+
+    /// Verify that an approval request is bound to the exact `(agent_id, run_id, tool, canonical args_hash)` (FR-HITL-4).
+    pub fn matches_binding(
+        req: &ApprovalRequest,
+        agent_id: &str,
+        run_id: &str,
+        tool: &str,
+        args: &Value,
+    ) -> bool {
+        let hash = sha256_hex(canonical_json(args).as_bytes());
+        req.agent_id == agent_id
+            && req.run_id == run_id
+            && req.tool == tool
+            && req.args_hash == hash
+    }
 }
 
 fn generate_approval_id() -> String {
