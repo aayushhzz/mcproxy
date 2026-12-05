@@ -572,3 +572,75 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 
     pi == p.len()
 }
+
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+/// Atomic snapshot of config + compiled policy engine for hot reload (FR-CFG-3).
+#[derive(Debug, Clone)]
+pub struct PolicySnapshot {
+    pub config: Config,
+    pub engine: PolicyEngine,
+}
+
+/// Lock-free-read / atomic-swap policy store supporting SIGHUP/file hot reload (FR-CFG-3).
+/// On any parse, validation, or compile failure, the previous snapshot stays active.
+pub struct ReloadablePolicy {
+    inner: RwLock<Arc<PolicySnapshot>>,
+}
+
+impl ReloadablePolicy {
+    pub fn from_config(config: Config) -> Result<Self, PolicyCompileError> {
+        let engine = PolicyEngine::from_config(&config)?;
+        Ok(Self {
+            inner: RwLock::new(Arc::new(PolicySnapshot { config, engine })),
+        })
+    }
+
+    pub fn from_toml_str(input: &str) -> Result<Self, String> {
+        let config = crate::config::parse_str(input).map_err(|errs| {
+            errs.into_iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        Self::from_config(config).map_err(|e| e.to_string())
+    }
+
+    /// Return the currently active policy snapshot.
+    pub fn current(&self) -> Arc<PolicySnapshot> {
+        Arc::clone(&self.inner.read().expect("reloadable policy read lock"))
+    }
+
+    /// Validate, compile, and atomically swap policy from a TOML string.
+    /// Rejects invalid configs without modifying the active policy.
+    pub fn reload_from_str(&self, input: &str) -> Result<(), String> {
+        let config = crate::config::parse_str(input).map_err(|errs| {
+            errs.into_iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        let engine = PolicyEngine::from_config(&config).map_err(|e| e.to_string())?;
+        let mut guard = self.inner.write().expect("reloadable policy write lock");
+        *guard = Arc::new(PolicySnapshot { config, engine });
+        Ok(())
+    }
+
+    /// Validate, compile, and atomically swap policy from a file on disk.
+    pub fn reload_from_file(&self, path: &Path) -> Result<(), String> {
+        let contents = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        self.reload_from_str(&contents)
+    }
+}
+
+/// Construct a fail-closed Deny decision on any internal security-stage error (NFR-SEC-1).
+pub fn fail_closed_decision(stage: &str, detail: &str) -> Decision {
+    Decision {
+        decision: DecisionKind::Deny,
+        rule_ids: vec![format!("internal_error_{stage}")],
+        reason: format!("fail-closed internal error in {stage}: {detail}"),
+        risk_class: RiskClass::Exec,
+        eval_us: 0,
+    }
+}

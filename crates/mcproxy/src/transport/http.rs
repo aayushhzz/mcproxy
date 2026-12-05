@@ -376,6 +376,41 @@ impl HttpServer {
             .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
+
+    /// Serve HTTP requests and drain in-flight calls on `shutdown` up to `drain_timeout` (NFR-REL-2).
+    pub async fn serve_with_graceful_shutdown<F>(
+        &self,
+        listener: tokio::net::TcpListener,
+        shutdown: F,
+        drain_timeout: Duration,
+    ) -> Result<(), std::io::Error>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let router = self.router();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_fut = std::future::IntoFuture::into_future(
+            axum::serve(listener, router).with_graceful_shutdown(async move {
+                shutdown.await;
+                let _ = done_tx.send(());
+            }),
+        );
+
+        tokio::pin!(server_fut);
+        let mut shutdown_triggered = false;
+
+        tokio::select! {
+            res = &mut server_fut => res,
+            _ = done_rx, if !shutdown_triggered => {
+                shutdown_triggered = true;
+                let _ = shutdown_triggered;
+                match tokio::time::timeout(drain_timeout, server_fut).await {
+                    Ok(res) => res,
+                    Err(_) => Ok(()),
+                }
+            }
+        }
+    }
 }
 
 async fn handle_health(State(state): State<Arc<HttpState>>) -> HttpResponse {
