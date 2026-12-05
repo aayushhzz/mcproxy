@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate .claude/settings.json permissions from harness/walls.json."""
 import json
+import re
 import os
 import sys
 import tempfile
@@ -20,9 +21,9 @@ def generate_permissions(walls):
     allow, deny, ask = [], [], []
 
     for g in walls.get("allow_write", []):
-        allow.extend([f"Edit({g})", f"Write({g})"])
+        allow.append(f"Edit({g})")
     for g in walls.get("deny_write", []):
-        deny.extend([f"Edit({g})", f"Write({g})"])
+        deny.append(f"Edit({g})")
 
     for g in walls.get("allow_read", []):
         allow.append(f"Read({g})")
@@ -40,7 +41,8 @@ def generate_permissions(walls):
             raise ValueError("allow_tools must not include bare 'WebFetch' when network_allow is set")
         allow.append(tool)
 
-    ask.extend(walls.get("ask", []))
+    # Claude Code applies file-write permissions through Edit(...) rules only; Write(...) rules never match.
+    ask.extend(re.sub(r"^Write\(", "Edit(", a) for a in walls.get("ask", []))
 
     if has_network:
         deny.extend(["Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)"])

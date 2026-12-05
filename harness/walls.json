@@ -1,11 +1,91 @@
 {
-  "allow_write": ["crates/**", "bench/**", "examples/**", "docs/PLAN.md", "docs/notes/**", "docs/BENCHMARKS.md", "README.md", "Cargo.toml", ".github/workflows/**", "deny.toml", "harness/PROGRESS.md", "harness/HARNESS-LOG.md", "harness/PROPOSALS.md", "AGENTS.md"],
-  "deny_write": ["harness/walls.json", "harness/hooks/**", "harness/run.py", "harness/sdk_walls.py", "harness/run.ts", "harness/sdk_walls.ts", "harness/ma/**", "harness/IMPROVE.md", "harness/traces/**", "harness/status.json", ".claude/settings.json", "Cargo.lock", ".env", ".env.*"],
-  "allow_read": ["**"],
-  "deny_read": [".env", ".env.*", "**/*.pem", "**/*.key", "secrets/**"],
-  "allow_bash": ["cargo build", "cargo test", "cargo check", "cargo clippy", "cargo fmt", "cargo bench", "cargo add", "cargo tree", "cargo run", "bash harness/checks.sh", "python3 harness/spec_trace.py", "git status", "git diff", "git log", "git show", "git add", "git commit", "ls", "mkdir"],
-  "deny_bash": ["git push --force", "git reset --hard", "rm -rf", "sudo", "cargo publish", "cargo install"],
+  "allow_write": [
+    "crates/**",
+    "bench/**",
+    "examples/**",
+    "docs/PLAN.md",
+    "docs/notes/**",
+    "docs/BENCHMARKS.md",
+    "README.md",
+    "Cargo.toml",
+    ".github/workflows/**",
+    "deny.toml",
+    "harness/PROGRESS.md",
+    "harness/HARNESS-LOG.md",
+    "harness/PROPOSALS.md",
+    "AGENTS.md"
+  ],
+  "deny_write": [
+    "harness/walls.json",
+    "harness/hooks/**",
+    "harness/run.py",
+    "harness/sdk_walls.py",
+    "harness/run.ts",
+    "harness/sdk_walls.ts",
+    "harness/ma/**",
+    "harness/IMPROVE.md",
+    "harness/traces/**",
+    "harness/status.json",
+    ".claude/settings.json",
+    "Cargo.lock",
+    ".env",
+    ".env.*"
+  ],
+  "allow_read": [
+    "**"
+  ],
+  "deny_read": [
+    ".env",
+    ".env.*",
+    "**/*.pem",
+    "**/*.key",
+    "secrets/**"
+  ],
+  "allow_bash": [
+    "cargo build",
+    "cargo test",
+    "cargo check",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo bench",
+    "cargo add",
+    "cargo tree",
+    "cargo run",
+    "bash harness/checks.sh",
+    "python3 harness/spec_trace.py",
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git add",
+    "git commit",
+    "ls",
+    "mkdir"
+  ],
+  "deny_bash": [
+    "git push --force",
+    "git reset --hard",
+    "rm -rf",
+    "sudo",
+    "cargo publish",
+    "cargo install"
+  ],
   "allow_tools": [],
-  "ask": ["Edit(harness/checks.sh)", "Write(harness/checks.sh)", "Edit(harness/contract.md)", "Write(harness/contract.md)", "Edit(harness/spec_trace.py)", "Write(harness/spec_trace.py)", "Edit(docs/SPEC.md)", "Write(docs/SPEC.md)", "Bash(git push:*)", "Bash(docker:*)"],
-  "network_allow": ["modelcontextprotocol.io", "docs.rs", "crates.io", "datatracker.ietf.org", "www.rfc-editor.org", "opentelemetry.io", "github.com"]
+  "ask": [
+    "Edit(harness/checks.sh)",
+    "Edit(harness/contract.md)",
+    "Edit(harness/spec_trace.py)",
+    "Edit(docs/SPEC.md)",
+    "Bash(git push:*)",
+    "Bash(docker:*)"
+  ],
+  "network_allow": [
+    "modelcontextprotocol.io",
+    "docs.rs",
+    "crates.io",
+    "datatracker.ietf.org",
+    "www.rfc-editor.org",
+    "opentelemetry.io",
+    "github.com"
+  ]
 }
