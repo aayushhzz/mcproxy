@@ -1,11 +1,73 @@
-//! Backend registry, startup isolation, and lifecycle management (FR-BE-1, FR-BE-4, FR-BE-5).
+//! Backend registry, startup isolation, namespacing, and pagination (FR-BE-1, FR-BE-2, FR-BE-4, FR-BE-5, FR-PROTO-6).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+use thiserror::Error;
+
 use crate::config::{BackendConfig, BackendTransport};
+use crate::jsonrpc::ResponsePayload;
 use crate::transport::TransportError;
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, StdioBackendClient};
+
+const MAX_CURSOR_PAGES: usize = 1000;
+
+/// Errors when building a namespaced tool identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum NamespaceError {
+    #[error("separator must not be empty")]
+    EmptySeparator,
+    #[error("backend id or tool name must not be empty")]
+    EmptyPart,
+    #[error("backend id '{0}' must not contain tool separator '{1}'")]
+    SeparatorInBackendId(String, String),
+    #[error("tool name '{0}' must not contain tool separator '{1}'")]
+    SeparatorInToolName(String, String),
+}
+
+/// Build `<backend_id><separator><tool_name>`, rejecting names that contain `separator` (FR-BE-2).
+pub fn namespace_tool(
+    backend_id: &str,
+    tool_name: &str,
+    separator: &str,
+) -> Result<String, NamespaceError> {
+    if separator.is_empty() {
+        return Err(NamespaceError::EmptySeparator);
+    }
+    if backend_id.is_empty() || tool_name.is_empty() {
+        return Err(NamespaceError::EmptyPart);
+    }
+    if backend_id.contains(separator) {
+        return Err(NamespaceError::SeparatorInBackendId(
+            backend_id.to_string(),
+            separator.to_string(),
+        ));
+    }
+    if tool_name.contains(separator) {
+        return Err(NamespaceError::SeparatorInToolName(
+            tool_name.to_string(),
+            separator.to_string(),
+        ));
+    }
+    Ok(format!("{backend_id}{separator}{tool_name}"))
+}
+
+/// Split a namespaced tool name into `(backend_id, tool_name)`, returning `None` if malformed
+/// or if the tool portion itself contains `separator`.
+pub fn split_namespaced_tool<'a>(
+    namespaced: &'a str,
+    separator: &str,
+) -> Option<(&'a str, &'a str)> {
+    if separator.is_empty() {
+        return None;
+    }
+    let (backend_id, tool_name) = namespaced.split_once(separator)?;
+    if backend_id.is_empty() || tool_name.is_empty() || tool_name.contains(separator) {
+        return None;
+    }
+    Some((backend_id, tool_name))
+}
 
 /// Current lifecycle status of a configured backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +142,59 @@ impl BackendRegistry {
     pub fn iter(&self) -> impl Iterator<Item = (&String, &BackendHandle)> {
         self.backends.iter()
     }
+
+    /// Fetch and merge `tools/list` from all healthy backends, following `nextCursor` pagination
+    /// to completion (FR-PROTO-6) and namespacing every valid tool (FR-BE-2).
+    pub async fn list_all_tools(&self, separator: &str) -> Vec<Value> {
+        let mut merged = Vec::new();
+        for (backend_id, handle) in &self.backends {
+            let Some(client) = &handle.client else {
+                continue;
+            };
+            let backend_tools = fetch_backend_tools(client).await;
+            for mut tool in backend_tools {
+                let Some(raw_name) = tool.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                match namespace_tool(backend_id, raw_name, separator) {
+                    Ok(namespaced) => {
+                        if let Some(obj) = tool.as_object_mut() {
+                            obj.insert("name".into(), Value::String(namespaced));
+                            merged.push(tool);
+                        }
+                    }
+                    Err(_) => {
+                        // Tool names containing the separator are rejected (FR-BE-2).
+                    }
+                }
+            }
+        }
+        merged
+    }
+}
+
+async fn fetch_backend_tools(client: &StdioBackendClient) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+
+    for _ in 0..MAX_CURSOR_PAGES {
+        let params = cursor.as_ref().map(|c| json!({ "cursor": c }));
+        let Ok(resp) = client.request("tools/list", params).await else {
+            break;
+        };
+        let ResponsePayload::Result(res) = resp.payload else {
+            break;
+        };
+        if let Some(tools) = res.get("tools").and_then(Value::as_array) {
+            out.extend(tools.iter().cloned());
+        }
+        match res.get("nextCursor").and_then(Value::as_str) {
+            Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+            _ => break,
+        }
+    }
+
+    out
 }
 
 async fn start_one(cfg: &BackendConfig) -> Result<StdioBackendClient, TransportError> {

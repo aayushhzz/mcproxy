@@ -280,6 +280,7 @@ impl StdioServer {
         match req.method.as_str() {
             "initialize" => self.handle_initialize(req),
             "ping" => Response::ok(req.id, json!({})),
+            "tools/list" => self.handle_tools_list(req).await,
             other => Response::error(
                 Some(req.id),
                 ErrorObject::new(
@@ -289,6 +290,30 @@ impl StdioServer {
                 ),
             ),
         }
+    }
+
+    async fn handle_tools_list(&self, req: Request) -> Response {
+        let all = self
+            .registry
+            .list_all_tools(&self.config.server.tool_separator)
+            .await;
+
+        let offset = req
+            .params
+            .as_ref()
+            .and_then(|p| p.get("cursor"))
+            .and_then(Value::as_str)
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+
+        let max_page = self.config.server.max_page.max(1);
+        let start = offset.min(all.len());
+        let end = (start + max_page).min(all.len());
+        let mut result = json!({ "tools": &all[start..end] });
+        if end < all.len() {
+            result["nextCursor"] = Value::String(end.to_string());
+        }
+        Response::ok(req.id, result)
     }
 
     fn handle_initialize(&self, req: Request) -> Response {
