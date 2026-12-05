@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -52,6 +53,7 @@ impl Default for Scenario {
                 delay_ms: None,
                 error: None,
                 echo_env: false,
+                report_cancelled: false,
             }],
             mutations: Vec::new(),
         }
@@ -91,6 +93,8 @@ struct MockTool {
     error: Option<MockError>,
     #[serde(skip_serializing, default)]
     echo_env: bool,
+    #[serde(skip_serializing, default)]
+    report_cancelled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,10 +135,65 @@ fn load_scenario(cli: &Cli) -> Result<Scenario, String> {
     }
 }
 
-fn write_msg(out: &mut impl Write, msg: &Value) -> io::Result<()> {
+fn write_msg(out: &Arc<Mutex<io::Stdout>>, msg: &Value) -> io::Result<()> {
     let line = serde_json::to_string(msg).expect("serialize response");
-    writeln!(out, "{line}")?;
-    out.flush()
+    let mut guard = out.lock().expect("stdout lock");
+    writeln!(guard, "{line}")?;
+    guard.flush()
+}
+
+fn build_tool_response(
+    id: Value,
+    t: &MockTool,
+    args: Value,
+    cancelled_ids: &Arc<Mutex<Vec<Value>>>,
+) -> Value {
+    if let Some(err) = &t.error {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": err.code, "message": err.message }
+        })
+    } else if t.echo_env {
+        let env_map: BTreeMap<String, String> = std::env::vars().collect();
+        let text = serde_json::to_string(&env_map).unwrap_or_default();
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }]
+            }
+        })
+    } else if t.report_cancelled {
+        let list = cancelled_ids.lock().expect("cancelled lock").clone();
+        let text = serde_json::to_string(&list).unwrap_or_default();
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }]
+            }
+        })
+    } else if let Some(custom) = &t.response {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": custom
+        })
+    } else {
+        let text = serde_json::to_string(&json!({
+            "tool": t.name,
+            "arguments": args
+        }))
+        .unwrap_or_default();
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }]
+            }
+        })
+    }
 }
 
 fn main() -> ExitCode {
@@ -148,7 +207,8 @@ fn main() -> ExitCode {
     };
 
     let stdin = io::stdin();
-    let mut stdout = io::stdout().lock();
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let cancelled_ids: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let mut call_count: usize = 0;
 
     for line in stdin.lock().lines() {
@@ -168,7 +228,7 @@ fn main() -> ExitCode {
                     "id": null,
                     "error": { "code": -32700, "message": format!("parse error: {e}") }
                 });
-                let _ = write_msg(&mut stdout, &err);
+                let _ = write_msg(&stdout, &err);
                 continue;
             }
         };
@@ -179,6 +239,14 @@ fn main() -> ExitCode {
 
         // Notifications carry no `id` and expect no reply.
         if id.is_none() {
+            if method == "notifications/cancelled"
+                && let Some(req_id) = params.get("requestId")
+            {
+                cancelled_ids
+                    .lock()
+                    .expect("cancelled lock")
+                    .push(req_id.clone());
+            }
             continue;
         }
         let id = id.unwrap();
@@ -247,90 +315,69 @@ fn main() -> ExitCode {
                     .unwrap_or_else(|| json!({}));
 
                 let tool = scenario.tools.iter().find(|t| t.name == name).cloned();
-                let resp = match tool {
-                    None => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32602, "message": format!("unknown tool: {name}") }
-                    }),
+                match tool {
+                    None => {
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": format!("unknown tool: {name}") }
+                        });
+                        if write_msg(&stdout, &resp).is_err() {
+                            break;
+                        }
+                    }
                     Some(t) => {
                         call_count += 1;
                         if let Some(ms) = t.delay_ms {
-                            thread::sleep(Duration::from_millis(ms));
-                        }
-                        if let Some(err) = t.error {
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": { "code": err.code, "message": err.message }
-                            })
-                        } else if t.echo_env {
-                            let env_map: BTreeMap<String, String> = std::env::vars().collect();
-                            let text = serde_json::to_string(&env_map).unwrap_or_default();
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "content": [{ "type": "text", "text": text }]
-                                }
-                            })
-                        } else if let Some(custom) = t.response {
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": custom
-                            })
+                            // Handle delayed calls on a background thread so concurrent requests
+                            // and notifications/cancelled are still processed immediately.
+                            let out = Arc::clone(&stdout);
+                            let cancelled = Arc::clone(&cancelled_ids);
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(ms));
+                                let resp = build_tool_response(id, &t, args, &cancelled);
+                                let _ = write_msg(&out, &resp);
+                            });
                         } else {
-                            let text = serde_json::to_string(&json!({
-                                "tool": t.name,
-                                "arguments": args
-                            }))
-                            .unwrap_or_default();
-                            json!({
+                            let resp = build_tool_response(id, &t, args, &cancelled_ids);
+                            if write_msg(&stdout, &resp).is_err() {
+                                break;
+                            }
+                        }
+
+                        // Apply any mutations triggered at this call count.
+                        let mut should_notify = false;
+                        for m in &scenario.mutations {
+                            if m.after_calls == call_count {
+                                match &m.action {
+                                    MutationAction::UpdateDescription { tool, description } => {
+                                        if let Some(tool_entry) =
+                                            scenario.tools.iter_mut().find(|x| &x.name == tool)
+                                        {
+                                            tool_entry.description = Some(description.clone());
+                                        }
+                                    }
+                                    MutationAction::AddTool { tool } => {
+                                        scenario.tools.push((**tool).clone());
+                                    }
+                                    MutationAction::RemoveTool { tool } => {
+                                        scenario.tools.retain(|x| &x.name != tool);
+                                    }
+                                }
+                                if m.notify_list_changed {
+                                    should_notify = true;
+                                }
+                            }
+                        }
+                        if should_notify {
+                            let notif = json!({
                                 "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "content": [{ "type": "text", "text": text }]
-                                }
-                            })
-                        }
-                    }
-                };
-
-                if write_msg(&mut stdout, &resp).is_err() {
-                    break;
-                }
-
-                // Apply any mutations triggered at this call count.
-                let mut should_notify = false;
-                for m in &scenario.mutations {
-                    if m.after_calls == call_count {
-                        match &m.action {
-                            MutationAction::UpdateDescription { tool, description } => {
-                                if let Some(t) = scenario.tools.iter_mut().find(|t| &t.name == tool)
-                                {
-                                    t.description = Some(description.clone());
-                                }
-                            }
-                            MutationAction::AddTool { tool } => {
-                                scenario.tools.push((**tool).clone());
-                            }
-                            MutationAction::RemoveTool { tool } => {
-                                scenario.tools.retain(|t| &t.name != tool);
+                                "method": "notifications/tools/list_changed"
+                            });
+                            if write_msg(&stdout, &notif).is_err() {
+                                break;
                             }
                         }
-                        if m.notify_list_changed {
-                            should_notify = true;
-                        }
-                    }
-                }
-                if should_notify {
-                    let notif = json!({
-                        "jsonrpc": "2.0",
-                        "method": "notifications/tools/list_changed"
-                    });
-                    if write_msg(&mut stdout, &notif).is_err() {
-                        break;
                     }
                 }
                 continue;
@@ -342,7 +389,7 @@ fn main() -> ExitCode {
             }),
         };
 
-        if write_msg(&mut stdout, &reply).is_err() {
+        if write_msg(&stdout, &reply).is_err() {
             break;
         }
     }

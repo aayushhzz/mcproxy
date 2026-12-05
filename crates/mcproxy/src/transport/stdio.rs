@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::auth::{AuthError, Principal};
-use crate::backend::BackendRegistry;
+use crate::backend::{BackendRegistry, split_namespaced_tool};
 use crate::config::{Config, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
@@ -198,11 +198,16 @@ impl StdioBackendClient {
     }
 }
 
-/// Client-facing stdio MCP proxy server (FR-PROTO-1, FR-PROTO-2, FR-ING-4).
-pub struct StdioServer {
+struct ServerState {
     config: Config,
     principal: Principal,
     registry: Arc<BackendRegistry>,
+    in_flight: Mutex<HashMap<RequestId, (Arc<StdioBackendClient>, RequestId)>>,
+}
+
+/// Client-facing stdio MCP proxy server (FR-PROTO-1, FR-PROTO-2, FR-PROTO-5, FR-ING-4).
+pub struct StdioServer {
+    state: Arc<ServerState>,
 }
 
 impl StdioServer {
@@ -211,33 +216,70 @@ impl StdioServer {
         let principal = Principal::from_stdio_config(&config)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
         Ok(Self {
-            config,
-            principal,
-            registry,
+            state: Arc::new(ServerState {
+                config,
+                principal,
+                registry,
+                in_flight: Mutex::new(HashMap::new()),
+            }),
         })
     }
 
     /// Principal bound to this stdio session.
     pub fn principal(&self) -> &Principal {
-        &self.principal
+        &self.state.principal
     }
 
     /// Access the backend registry.
     pub fn registry(&self) -> &BackendRegistry {
-        &self.registry
+        &self.state.registry
     }
 
     /// Access the loaded configuration.
     pub fn config(&self) -> &Config {
-        &self.config
+        &self.state.config
     }
 
     /// Serve newline-delimited JSON-RPC 2.0 MCP requests over the given reader/writer pair.
+    /// Requests execute concurrently so `notifications/cancelled` and parallel `tools/call`
+    /// requests never block each other (FR-PROTO-5).
     pub async fn serve<R, W>(self, reader: R, mut writer: W) -> Result<(), TransportError>
     where
         R: AsyncBufRead + Unpin,
-        W: AsyncWrite + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
     {
+        let (writer_tx, mut writer_rx) = mpsc::channel::<String>(256);
+        let writer_task = tokio::spawn(async move {
+            while let Some(line) = writer_rx.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if writer.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Forward `notifications/progress` from healthy backends to the host.
+        let mut notif_tasks = Vec::new();
+        for (_, handle) in self.state.registry.iter() {
+            if let Some(client) = &handle.client {
+                let mut rx = client.subscribe_notifications();
+                let tx = writer_tx.clone();
+                notif_tasks.push(tokio::spawn(async move {
+                    while let Ok(notif) = rx.recv().await {
+                        if notif.method == "notifications/progress"
+                            && let Ok(line) = jsonrpc::encode_line(&Message::Notification(notif))
+                            && tx.send(line).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+
+        let mut request_tasks = Vec::new();
         let mut lines = reader.lines();
         while let Some(line) = lines.next_line().await? {
             let trimmed = line.trim();
@@ -251,104 +293,235 @@ impl StdioServer {
                         None,
                         ErrorObject::new(e.code(), e.to_string(), None),
                     ));
-                    let out = jsonrpc::encode_line(&resp)?;
-                    writer.write_all(out.as_bytes()).await?;
-                    writer.flush().await?;
+                    if let Ok(out) = jsonrpc::encode_line(&resp) {
+                        let _ = writer_tx.send(out).await;
+                    }
                     continue;
                 }
             };
 
             match msg {
                 Message::Request(req) => {
-                    let resp = self.handle_request(req).await;
-                    let out = jsonrpc::encode_line(&Message::Response(resp))?;
-                    writer.write_all(out.as_bytes()).await?;
-                    writer.flush().await?;
+                    let state = Arc::clone(&self.state);
+                    let tx = writer_tx.clone();
+                    request_tasks.push(tokio::spawn(async move {
+                        let resp = handle_request(state, req).await;
+                        if let Ok(out) = jsonrpc::encode_line(&Message::Response(resp)) {
+                            let _ = tx.send(out).await;
+                        }
+                    }));
                 }
-                Message::Notification(_) => {
-                    // `notifications/initialized` and other notifications require no response.
+                Message::Notification(notif) => {
+                    if notif.method == "notifications/cancelled" {
+                        forward_cancel(&self.state, notif).await;
+                    }
                 }
                 Message::Response(_) => {
                     // Unexpected client-side response; ignore.
                 }
             }
         }
+
+        // Wait for in-flight request tasks to finish before closing the writer.
+        for task in request_tasks {
+            let _ = task.await;
+        }
+        for task in notif_tasks {
+            task.abort();
+        }
+        drop(writer_tx);
+        let _ = writer_task.await;
         Ok(())
     }
+}
 
-    async fn handle_request(&self, req: Request) -> Response {
-        match req.method.as_str() {
-            "initialize" => self.handle_initialize(req),
-            "ping" => Response::ok(req.id, json!({})),
-            "tools/list" => self.handle_tools_list(req).await,
-            other => Response::error(
-                Some(req.id),
-                ErrorObject::new(
-                    codes::METHOD_NOT_FOUND,
-                    format!("method not found: {other}"),
-                    None,
-                ),
-            ),
+async fn forward_cancel(state: &ServerState, notif: Notification) {
+    let Some(mut params) = notif.params else {
+        return;
+    };
+    let Some(raw_id) = params.get("requestId").cloned() else {
+        return;
+    };
+    let client_id = match raw_id {
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => RequestId::Number(i),
+            None => return,
+        },
+        Value::String(s) => RequestId::String(s),
+        _ => return,
+    };
+
+    let target = state.in_flight.lock().await.get(&client_id).cloned();
+    if let Some((backend_client, backend_req_id)) = target {
+        if let Some(obj) = params.as_object_mut()
+            && let Ok(remapped) = serde_json::to_value(&backend_req_id)
+        {
+            obj.insert("requestId".into(), remapped);
         }
-    }
-
-    async fn handle_tools_list(&self, req: Request) -> Response {
-        let all = self
-            .registry
-            .list_all_tools(&self.config.server.tool_separator)
+        let _ = backend_client
+            .notify("notifications/cancelled", Some(params))
             .await;
-
-        let offset = req
-            .params
-            .as_ref()
-            .and_then(|p| p.get("cursor"))
-            .and_then(Value::as_str)
-            .and_then(|c| c.parse::<usize>().ok())
-            .unwrap_or(0);
-
-        let max_page = self.config.server.max_page.max(1);
-        let start = offset.min(all.len());
-        let end = (start + max_page).min(all.len());
-        let mut result = json!({ "tools": &all[start..end] });
-        if end < all.len() {
-            result["nextCursor"] = Value::String(end.to_string());
-        }
-        Response::ok(req.id, result)
     }
+}
 
-    fn handle_initialize(&self, req: Request) -> Response {
-        let requested = req
-            .params
-            .as_ref()
-            .and_then(|p| p.get("protocolVersion"))
-            .and_then(Value::as_str);
+async fn handle_request(state: Arc<ServerState>, req: Request) -> Response {
+    match req.method.as_str() {
+        "initialize" => handle_initialize(req),
+        "ping" => Response::ok(req.id, json!({})),
+        "tools/list" => handle_tools_list(&state, req).await,
+        "tools/call" => handle_tools_call(&state, req).await,
+        other => Response::error(
+            Some(req.id),
+            ErrorObject::new(
+                codes::METHOD_NOT_FOUND,
+                format!("method not found: {other}"),
+                None,
+            ),
+        ),
+    }
+}
 
-        let Some(version) = requested.and_then(negotiate_protocol_version) else {
+fn handle_initialize(req: Request) -> Response {
+    let requested = req
+        .params
+        .as_ref()
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(Value::as_str);
+
+    let Some(version) = requested.and_then(negotiate_protocol_version) else {
+        return Response::error(
+            Some(req.id),
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                format!(
+                    "unsupported protocolVersion (supported: {})",
+                    SUPPORTED_PROTOCOL_VERSIONS.join(", ")
+                ),
+                None,
+            ),
+        );
+    };
+
+    Response::ok(
+        req.id,
+        json!({
+            "protocolVersion": version,
+            "capabilities": {
+                "tools": { "listChanged": true }
+            },
+            "serverInfo": {
+                "name": "mcproxy",
+                "version": crate::VERSION
+            }
+        }),
+    )
+}
+
+async fn handle_tools_list(state: &ServerState, req: Request) -> Response {
+    let all = state
+        .registry
+        .list_all_tools(&state.config.server.tool_separator)
+        .await;
+
+    let offset = req
+        .params
+        .as_ref()
+        .and_then(|p| p.get("cursor"))
+        .and_then(Value::as_str)
+        .and_then(|c| c.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let max_page = state.config.server.max_page.max(1);
+    let start = offset.min(all.len());
+    let end = (start + max_page).min(all.len());
+    let mut result = json!({ "tools": &all[start..end] });
+    if end < all.len() {
+        result["nextCursor"] = Value::String(end.to_string());
+    }
+    Response::ok(req.id, result)
+}
+
+async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
+    let client_id = req.id;
+    let mut params = match req.params {
+        Some(Value::Object(m)) => m,
+        _ => {
             return Response::error(
-                Some(req.id),
+                Some(client_id),
                 ErrorObject::new(
                     codes::INVALID_PARAMS,
-                    format!(
-                        "unsupported protocolVersion (supported: {})",
-                        SUPPORTED_PROTOCOL_VERSIONS.join(", ")
-                    ),
+                    "tools/call requires params object",
                     None,
                 ),
             );
-        };
+        }
+    };
 
-        Response::ok(
-            req.id,
-            json!({
-                "protocolVersion": version,
-                "capabilities": {
-                    "tools": { "listChanged": true }
-                },
-                "serverInfo": {
-                    "name": "mcproxy",
-                    "version": crate::VERSION
-                }
-            }),
-        )
+    let Some(namespaced) = params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                "tools/call requires string name",
+                None,
+            ),
+        );
+    };
+
+    let Some((backend_id, local_tool)) =
+        split_namespaced_tool(&namespaced, &state.config.server.tool_separator)
+    else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                format!("invalid namespaced tool name: {namespaced}"),
+                None,
+            ),
+        );
+    };
+
+    let Some(backend_client) = state
+        .registry
+        .get(backend_id)
+        .and_then(|h| h.client.as_ref().map(Arc::clone))
+    else {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(
+                codes::BACKEND_UNAVAILABLE,
+                format!("backend unavailable: {backend_id}"),
+                None,
+            ),
+        );
+    };
+
+    params.insert("name".into(), Value::String(local_tool.to_string()));
+    let backend_req_id = backend_client.next_request_id();
+
+    state.in_flight.lock().await.insert(
+        client_id.clone(),
+        (Arc::clone(&backend_client), backend_req_id.clone()),
+    );
+
+    let resp = backend_client
+        .request_with_id(backend_req_id, "tools/call", Some(Value::Object(params)))
+        .await;
+
+    state.in_flight.lock().await.remove(&client_id);
+
+    match resp {
+        Ok(mut r) => {
+            r.id = Some(client_id);
+            r
+        }
+        Err(e) => Response::error(
+            Some(client_id),
+            ErrorObject::new(codes::BACKEND_UNAVAILABLE, e.to_string(), None),
+        ),
     }
 }
