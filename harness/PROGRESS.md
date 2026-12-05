@@ -4,14 +4,17 @@ One line per entry. Update after every unit. Write here before acting on any dec
 
 ## done
 - M0.2 workspace hygiene: `#![forbid(unsafe_code)]` on mcproxy lib+bin, deny.toml, .github/workflows/ci.yml (checks.sh + cargo-deny); test crate_forbids_unsafe red then green; checks.sh green.
+- M0.3 config model, strict TOML parsing (`#[serde(deny_unknown_fields)]`), secret-literal rejection (`*_env` identifier check + TOML value scan + URL userinfo check), `check-config` CLI, `examples/demo.toml`; tests `config_example_parses`, `config_unknown_key_rejected`, `config_secret_literal_rejected` red then green; checks.sh green.
 
 ## current
-- next: M0.3 (M0.1 is manual, left for a human)
+- next: M0.4 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
 - M0.2: forbid applied to crate `mcproxy` only, per NFR-SEC-2 wording; mock-mcp left unchanged.
 - M0.2: cargo-deny runs in CI only via EmbarkStudios/cargo-deny-action@v2 (`check advisories licenses`); it is a CI tool, not a crate dependency. Not installed locally, so deny.toml is unverified until the first CI run.
+- M0.3: added SPEC §10 crates `clap`, `humantime-serde`, `serde`, `serde_json`, `thiserror`, `toml` to `crates/mcproxy/Cargo.toml`; created `examples/demo.toml` matching SPEC §8 as the fixture for `config_example_parses`.
+- M0.3: `*_env` fields require valid `[A-Za-z_][A-Za-z0-9_]*` identifiers and reject known secret prefixes; non-`*_env` strings are scanned for secret literals and HTTP URLs reject embedded userinfo.
 
 ## dead_ends
 - Running cargo directly in this session needs approval; used `bash harness/checks.sh` for red and green runs instead.
@@ -20,4 +23,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M0.2: forbid unsafe, cargo-deny config, CI workflow
+- unit M0.3: config model, strict TOML parsing, check-config CLI

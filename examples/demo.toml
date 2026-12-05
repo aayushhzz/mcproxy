@@ -1,0 +1,77 @@
+[server]
+listen = "127.0.0.1:8787"
+resource_uri = "https://mcproxy.local/mcp"
+admin_listen = "127.0.0.1:8788"
+admin_token_env = "MCPROXY_ADMIN_TOKEN"
+
+[ingress.jwt]
+issuer = "https://auth.example.com"
+jwks_url = "https://auth.example.com/.well-known/jwks.json"
+agent_claim = "azp"
+
+[ingress.stdio]
+agent_id = "claude-code-local"
+
+[[backends]]
+id = "fs"
+transport = { stdio = { command = "mcp-server-filesystem", args = ["/data"], env_allow = ["PATH"] } }
+trust = "trusted"
+sensitive = true
+pin_mode = "locked"
+
+[[backends]]
+id = "web"
+transport = { http = { url = "https://fetch.internal/mcp" } }
+credentials = { bearer_env = "WEB_MCP_TOKEN" }
+trust = "untrusted"
+pin_mode = "locked"
+scan = { block_on = "high", spotlight = true }
+
+[tools."fs__write_file"]
+risk = "write"
+
+[tools."web__http_post"]
+risk = "egress"
+
+[[agents]]
+id = "research-bot"
+limits = { rps = 5, max_calls = 200, max_output_bytes = 5_000_000 }
+
+[[rules]]
+id = "research-read-docs"
+agents = ["research-bot"]
+tools = ["fs__read_file", "fs__list_directory"]
+effect = "allow"
+args."/path" = { path_within = ["/data/docs"] }
+
+[[rules]]
+id = "research-fetch"
+agents = ["research-bot"]
+tools = ["web__fetch"]
+effect = "allow"
+args."/url" = { host_in = ["*.wikipedia.org", "docs.rs"] }
+
+[[rules]]
+id = "writes-need-human"
+agents = ["*"]
+tools = ["fs__write_file", "web__http_post"]
+effect = "approve"
+
+[[rules]]
+id = "never-delete"
+agents = ["*"]
+tools = ["fs__delete_*"]
+effect = "deny"
+
+[limits]
+approval_timeout = "120s"
+loop_threshold = 5
+breaker = { failure_threshold = 5, cooldown = "30s", probe_calls = 1 }
+
+[audit]
+path = "mcproxy-audit.jsonl"
+preview = false
+
+[telemetry]
+metrics_listen = "127.0.0.1:9464"
+otlp = { endpoint = "http://127.0.0.1:4317" }
