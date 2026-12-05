@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use mcproxy::policy::{EvalContext, PolicyEngine};
+use serde_json::Value;
 use tokio::io::BufReader;
 
 #[derive(Parser)]
@@ -30,6 +32,33 @@ enum Command {
         /// Path to the TOML configuration file.
         #[arg(long)]
         config: PathBuf,
+    },
+    /// Policy inspection commands.
+    Policy {
+        #[command(subcommand)]
+        action: PolicyCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyCommand {
+    /// Dry-run a tool call against policy and print the decision with rule IDs.
+    Explain {
+        /// Path to the TOML configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Caller agent_id.
+        #[arg(long)]
+        agent: String,
+        /// Namespaced tool name (e.g. fs__read_file).
+        #[arg(long)]
+        tool: String,
+        /// JSON object of tool arguments.
+        #[arg(long, default_value = "{}")]
+        args: String,
+        /// Simulate a tainted run.
+        #[arg(long, default_value_t = false)]
+        tainted: bool,
     },
 }
 
@@ -82,5 +111,53 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             })
         }
+        Command::Policy { action } => match action {
+            PolicyCommand::Explain {
+                config,
+                agent,
+                tool,
+                args,
+                tainted,
+            } => {
+                let cfg = match mcproxy::config::load_file(&config) {
+                    Ok(c) => c,
+                    Err(errors) => {
+                        for err in errors {
+                            eprintln!("{err}");
+                        }
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let engine = match PolicyEngine::from_config(&cfg) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let args_val: Value = match serde_json::from_str(&args) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("invalid --args JSON: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let ctx = EvalContext {
+                    run_tainted: tainted,
+                    taint_labels: Vec::new(),
+                };
+                let decision = engine.evaluate(&agent, &tool, &args_val, &ctx);
+                match serde_json::to_string_pretty(&decision) {
+                    Ok(s) => {
+                        println!("{s}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("failed to serialize decision: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        },
     }
 }

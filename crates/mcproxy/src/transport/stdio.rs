@@ -16,7 +16,9 @@ use crate::config::{Config, StdioTransportConfig};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
 };
-use crate::policy::{PolicyCompileError, PolicyEngine, validate_tool_args};
+use crate::policy::{
+    DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
+};
 use crate::transport::TransportError;
 
 /// Supported MCP protocol versions (highest preference first, FR-PROTO-1).
@@ -532,17 +534,53 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
         );
     };
 
-    // Validate arguments against the tool's inputSchema before calling backend (FR-POL-4).
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    // Stage 4: Validate arguments against the tool's inputSchema before policy/backend (FR-POL-4).
     let schema = state.tool_schemas.lock().await.get(&namespaced).cloned();
-    if let Some(schema) = schema {
-        let args = params
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        if let Err(msg) = validate_tool_args(&schema, &args) {
+    if let Some(schema) = schema
+        && let Err(msg) = validate_tool_args(&schema, &args)
+    {
+        return Response::error(
+            Some(client_id),
+            ErrorObject::new(codes::INVALID_PARAMS, msg, None),
+        );
+    }
+
+    // Stage 5: Evaluate policy (FR-POL-1..FR-POL-8).
+    let decision = state.policy.evaluate(
+        &state.principal.agent_id,
+        &namespaced,
+        &args,
+        &EvalContext::default(),
+    );
+    let rule_refs: Vec<&str> = decision.rule_ids.iter().map(String::as_str).collect();
+    let decision_id = format!("dec-{:?}", client_id);
+    match decision.decision {
+        DecisionKind::Allow => {}
+        DecisionKind::Deny => {
             return Response::error(
                 Some(client_id),
-                ErrorObject::new(codes::INVALID_PARAMS, msg, None),
+                ErrorObject::with_decision(
+                    codes::POLICY_DENIED,
+                    decision.reason,
+                    &decision_id,
+                    &rule_refs,
+                ),
+            );
+        }
+        DecisionKind::Approve => {
+            return Response::error(
+                Some(client_id),
+                ErrorObject::with_decision(
+                    codes::APPROVAL_DENIED,
+                    format!("approval required: {}", decision.reason),
+                    &decision_id,
+                    &rule_refs,
+                ),
             );
         }
     }
