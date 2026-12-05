@@ -60,7 +60,10 @@
     "git add",
     "git commit",
     "ls",
-    "mkdir"
+    "mkdir",
+    "head",
+    "tail",
+    "grep"
   ],
   "deny_bash": [
     "git push --force",
