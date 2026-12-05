@@ -5,6 +5,7 @@ pub mod auth;
 pub mod backend;
 pub mod config;
 pub mod jsonrpc;
+pub mod policy;
 pub mod transport;
 
 /// Crate version, exposed for `mcproxy --version` and audit records.

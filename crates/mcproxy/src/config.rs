@@ -239,7 +239,7 @@ pub struct ToolConfig {
     pub risk: RiskClass,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskClass {
     Read,
