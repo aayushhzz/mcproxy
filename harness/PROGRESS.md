@@ -16,9 +16,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M2.3 JSON Schema draft 2020-12 arg validation (`validate_tool_args` via `jsonschema`, rejecting invalid args with `-32602` before reaching backends), risk-class tightening (`effective_risk_class`), and principal-filtered `tools/list` (`can_list_tool`); tests `invalid_args_never_reach_backend`, `annotations_only_tighten`, `tools_list_filtered_by_principal` red then green; checks.sh green.
 - M2.4 Wired policy evaluation into `StdioServer::handle_tools_call` (`-32002` deny / `-32003` fail-closed approve), added `mcproxy policy explain` CLI, and added 200-rule criterion bench `benches/policy_eval.rs`; tests `policy_explain_prints_rule_ids`, `policy_eval` red then green; checks.sh green.
 - M3.1 Canonical JSON serializer (`canonical_json`, `canonical_tool_metadata`, `canonical_tool_json`) and SHA-256 tool pinning (`pin_hash`, `sha256_hex`) in `crates/mcproxy/src/pin.rs`; tests `canonical_json_key_order_independent`, `pin_hash_changes_on_description_edit` red then green; checks.sh green.
+- M3.2 `Lockfile` (`mcproxy.lock` TOML persistence), `FieldDiff`/`diff_tool_metadata`, and `check_tool_pin` for `locked`/`tofu`/`audit` modes; tests `lockfile_roundtrip`, `tofu_pins_first_sighting`, `locked_hides_unpinned_tool` red then green; checks.sh green.
 
 ## current
-- next: M3.2 (M0.1 is manual, left for a human)
+- next: M3.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -35,4 +36,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M3.1: canonical JSON and SHA-256 tool pins
+- unit M3.2: mcproxy.lock lockfile and locked/tofu/audit pin modes
