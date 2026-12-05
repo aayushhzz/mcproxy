@@ -1,0 +1,10 @@
+/target
+.env
+.env.*
+*.pem
+*.key
+mcproxy-audit*.jsonl
+harness/traces/
+harness/status.json
+harness/.gate.lock
+.claude/settings.local.json

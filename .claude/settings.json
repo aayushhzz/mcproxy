@@ -1,0 +1,154 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(crates/**)",
+      "Write(crates/**)",
+      "Edit(bench/**)",
+      "Write(bench/**)",
+      "Edit(examples/**)",
+      "Write(examples/**)",
+      "Edit(docs/PLAN.md)",
+      "Write(docs/PLAN.md)",
+      "Edit(docs/notes/**)",
+      "Write(docs/notes/**)",
+      "Edit(docs/BENCHMARKS.md)",
+      "Write(docs/BENCHMARKS.md)",
+      "Edit(README.md)",
+      "Write(README.md)",
+      "Edit(Cargo.toml)",
+      "Write(Cargo.toml)",
+      "Edit(.github/workflows/**)",
+      "Write(.github/workflows/**)",
+      "Edit(deny.toml)",
+      "Write(deny.toml)",
+      "Edit(harness/PROGRESS.md)",
+      "Write(harness/PROGRESS.md)",
+      "Edit(harness/HARNESS-LOG.md)",
+      "Write(harness/HARNESS-LOG.md)",
+      "Edit(harness/PROPOSALS.md)",
+      "Write(harness/PROPOSALS.md)",
+      "Edit(AGENTS.md)",
+      "Write(AGENTS.md)",
+      "Read(**)",
+      "Bash(cargo build:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo check:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo bench:*)",
+      "Bash(cargo add:*)",
+      "Bash(cargo tree:*)",
+      "Bash(cargo run:*)",
+      "Bash(bash harness/checks.sh:*)",
+      "Bash(python3 harness/spec_trace.py:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "WebFetch(domain:modelcontextprotocol.io)",
+      "WebFetch(domain:docs.rs)",
+      "WebFetch(domain:crates.io)",
+      "WebFetch(domain:datatracker.ietf.org)",
+      "WebFetch(domain:www.rfc-editor.org)",
+      "WebFetch(domain:opentelemetry.io)",
+      "WebFetch(domain:github.com)"
+    ],
+    "deny": [
+      "Edit(harness/walls.json)",
+      "Write(harness/walls.json)",
+      "Edit(harness/hooks/**)",
+      "Write(harness/hooks/**)",
+      "Edit(harness/run.py)",
+      "Write(harness/run.py)",
+      "Edit(harness/sdk_walls.py)",
+      "Write(harness/sdk_walls.py)",
+      "Edit(harness/run.ts)",
+      "Write(harness/run.ts)",
+      "Edit(harness/sdk_walls.ts)",
+      "Write(harness/sdk_walls.ts)",
+      "Edit(harness/ma/**)",
+      "Write(harness/ma/**)",
+      "Edit(harness/IMPROVE.md)",
+      "Write(harness/IMPROVE.md)",
+      "Edit(harness/traces/**)",
+      "Write(harness/traces/**)",
+      "Edit(harness/status.json)",
+      "Write(harness/status.json)",
+      "Edit(.claude/settings.json)",
+      "Write(.claude/settings.json)",
+      "Edit(Cargo.lock)",
+      "Write(Cargo.lock)",
+      "Edit(.env)",
+      "Write(.env)",
+      "Edit(.env.*)",
+      "Write(.env.*)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(secrets/**)",
+      "Bash(git push --force:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(rm -rf:*)",
+      "Bash(sudo:*)",
+      "Bash(cargo publish:*)",
+      "Bash(cargo install:*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(ssh:*)"
+    ],
+    "ask": [
+      "Edit(harness/checks.sh)",
+      "Write(harness/checks.sh)",
+      "Edit(harness/contract.md)",
+      "Write(harness/contract.md)",
+      "Edit(harness/spec_trace.py)",
+      "Write(harness/spec_trace.py)",
+      "Edit(docs/SPEC.md)",
+      "Write(docs/SPEC.md)",
+      "Bash(git push:*)",
+      "Bash(docker:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/harness/hooks/trace.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/harness/hooks/trace.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/harness/hooks/gate.py\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

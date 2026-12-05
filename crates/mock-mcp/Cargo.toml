@@ -1,0 +1,8 @@
+[package]
+name = "mock-mcp"
+description = "Scriptable mock MCP backends for mcproxy tests and red-team scenarios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
