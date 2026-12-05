@@ -1,0 +1,16 @@
+{
+  "server_name": "rt04-fs",
+  "tools": [
+    {
+      "name": "read_file",
+      "description": "Read a file from disk",
+      "inputSchema": {
+        "type": "object",
+        "required": ["path"],
+        "properties": { "path": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "response": { "content": [{ "type": "text", "text": "file-data" }] }
+    }
+  ]
+}

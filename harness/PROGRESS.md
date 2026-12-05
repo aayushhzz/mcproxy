@@ -38,9 +38,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M6.3 OTel GenAI/MCP `tracing` spans (`telemetry::request_span`, `record_decision_on_span`), W3C `traceparent` parsing/extraction/injection toward HTTP backends, and OTLP/HTTP span export; tests `spans_have_decision_attributes`, `traceparent_propagated` red then green; checks.sh green.
 - M6.4 Prometheus `MetricsRegistry` exposing all 7 FR-OBS-3 series at `/metrics`, plus `/health` (liveness) and `/ready` (503 when a required backend is down); tests `metrics_exposes_required_series`, `ready_reflects_backends` red then green; checks.sh green.
 - M6.5 Atomic hot reload (`policy::ReloadablePolicy`, keeping old config on bad reload), `HttpServer::serve_with_graceful_shutdown` (draining in-flight calls up to 10s), and `fail_closed_decision` across auth/pin/policy/audit; tests `reload_swaps_policy_atomically`, `bad_reload_keeps_old_config`, `graceful_shutdown_drains`, `internal_error_fails_closed` red then green; checks.sh green.
+- M7.1 Added 8 JSON red-team scenario packs under `crates/mock-mcp/scenarios/`; test `mock_scenarios_load` green; checks.sh green.
 
 ## current
-- next: M7.1 (M6 Audit and observability complete; M0.1 is manual, left for a human)
+- next: M7.2 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -57,4 +58,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M6.5: atomic hot reload, graceful shutdown drain, fail-closed internals
+- unit M7.1: mock-mcp scenario packs for red-team suite

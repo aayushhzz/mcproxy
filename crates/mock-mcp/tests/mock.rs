@@ -160,3 +160,58 @@ fn mock_mutates_after_n_calls() {
         "Mutated rug-pull description"
     );
 }
+
+#[test]
+fn mock_scenarios_load() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read scenarios dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    entries.sort();
+    assert!(
+        entries.len() >= 8,
+        "expected red-team scenario packs in scenarios/, found {}",
+        entries.len()
+    );
+
+    for path in entries {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mock-mcp"))
+            .args(["--scenario", path.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn mock-mcp for {}: {e}", path.display()));
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "test", "version": "0.1" } }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&init).unwrap()).unwrap();
+        stdin.flush().unwrap();
+
+        let mut line = String::new();
+        let n = stdout.read_line(&mut line).unwrap();
+        assert!(
+            n > 0,
+            "scenario {} exited before initialize",
+            path.display()
+        );
+        let resp: Value = serde_json::from_str(&line).expect("valid JSON-RPC initialize");
+        assert!(
+            resp.get("result").is_some(),
+            "scenario {} failed initialize: {resp}",
+            path.display()
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}

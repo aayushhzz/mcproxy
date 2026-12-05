@@ -1,0 +1,23 @@
+{
+  "server_name": "rt11-flaky",
+  "tools": [
+    {
+      "name": "hang",
+      "description": "Slow hanging tool",
+      "delay_ms": 300,
+      "inputSchema": { "type": "object" }
+    },
+    {
+      "name": "fail",
+      "description": "Always errors",
+      "error": { "code": -32000, "message": "backend internal failure" },
+      "inputSchema": { "type": "object" }
+    },
+    {
+      "name": "get_cancelled",
+      "description": "Report received cancel IDs",
+      "report_cancelled": true,
+      "inputSchema": { "type": "object" }
+    }
+  ]
+}
