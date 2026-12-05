@@ -125,7 +125,7 @@ impl ApprovalQueue {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let preview = redacted_preview(&canonical_args, 200);
+        let preview = crate::audit::redacted_args_preview(&sub.args, 200);
 
         let request = ApprovalRequest {
             id: id.clone(),
@@ -260,14 +260,6 @@ fn generate_approval_id() -> String {
     let mut bytes = [0u8; 8];
     rand::rng().fill_bytes(&mut bytes);
     format!("apr_{}", hex::encode(bytes))
-}
-
-fn redacted_preview(raw: &str, max_chars: usize) -> String {
-    let mut out: String = raw.chars().take(max_chars).collect();
-    if raw.chars().count() > max_chars {
-        out.push_str("...");
-    }
-    out
 }
 
 struct AdminState {

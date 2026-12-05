@@ -3,9 +3,10 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -215,11 +216,13 @@ impl AuditSink {
             taint_matches: draft.taint_matches,
             pin_hash: draft.pin_hash,
             args_hash: draft.args_hash,
-            args_preview: draft.args_preview,
+            args_preview: draft
+                .args_preview
+                .map(|p| truncate_preview(&redact_secrets(&p), 200)),
             latency_ms: draft.latency_ms,
-            outcome: draft.outcome,
+            outcome: redact_secrets(&draft.outcome),
             error_code: draft.error_code,
-            event: draft.event,
+            event: draft.event.map(|e| redact_secrets(&e)),
             prev_hash: prev_hash.clone(),
             hash: String::new(),
         };
@@ -404,4 +407,50 @@ pub fn verify_audit_chain(paths: &[&Path]) -> Result<VerifyReport, AuditError> {
         last_seq,
         last_hash,
     })
+}
+
+fn secret_redaction_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?is)",
+            r"Bearer\s+\S+",
+            r"|Basic\s+[A-Za-z0-9+/=_-]{4,}",
+            r"|sk-[A-Za-z0-9_-]{8,}",
+            r"|sk_(?:live|test)_[A-Za-z0-9_-]{8,}",
+            r"|gh[opsuhr]_[A-Za-z0-9_]{12,}",
+            r"|github_pat_[A-Za-z0-9_-]{12,}",
+            r"|x(?:ox[baprs]|app)-[A-Za-z0-9_-]{8,}",
+            r"|AIza[0-9A-Za-z_-]{16,}",
+            r"|A[SK]IA[0-9A-Z]{16}",
+            r"|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]*",
+            r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            r"|://[^/\s:@]+:[^/\s@]+@",
+            r#"|"(?:api_?key|access_token|client_secret|token|secret|password)"\s*:\s*"(?:\\.|[^"])*""#,
+            r#"|\b[A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PAT)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s\n,;]+)"#,
+        ))
+        .expect("secret redaction regex")
+    })
+}
+
+/// Scrub secrets from any log, audit, span, or error string (FR-AUD-3, NFR-SEC-3).
+pub fn redact_secrets(input: &str) -> String {
+    secret_redaction_regex()
+        .replace_all(input, "[REDACTED]")
+        .into_owned()
+}
+
+/// Build a redacted, length-capped preview of tool arguments (FR-AUD-3, max 200 chars).
+pub fn redacted_args_preview(args: &Value, max_chars: usize) -> String {
+    let canon = canonical_json(args);
+    let scrubbed = redact_secrets(&canon);
+    truncate_preview(&scrubbed, max_chars)
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
 }
