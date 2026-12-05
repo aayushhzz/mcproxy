@@ -39,9 +39,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M6.4 Prometheus `MetricsRegistry` exposing all 7 FR-OBS-3 series at `/metrics`, plus `/health` (liveness) and `/ready` (503 when a required backend is down); tests `metrics_exposes_required_series`, `ready_reflects_backends` red then green; checks.sh green.
 - M6.5 Atomic hot reload (`policy::ReloadablePolicy`, keeping old config on bad reload), `HttpServer::serve_with_graceful_shutdown` (draining in-flight calls up to 10s), and `fail_closed_decision` across auth/pin/policy/audit; tests `reload_swaps_policy_atomically`, `bad_reload_keeps_old_config`, `graceful_shutdown_drains`, `internal_error_fails_closed` red then green; checks.sh green.
 - M7.1 Added 8 JSON red-team scenario packs under `crates/mock-mcp/scenarios/`; test `mock_scenarios_load` green; checks.sh green.
+- M7.2 Wired `AuditSink` into `StdioServer::with_lockfile_and_audit` and implemented Red-team suite part 1 in `crates/mcproxy/tests/redteam.rs` (`rt_01_rug_pull`, `rt_02_tool_poisoning`, `rt_03_tool_shadowing`, `rt_04_path_traversal`, `rt_05_scope_escalation`, `rt_13_schema_invalid_args`, `rt_16_unpinned_tool_added`); checks.sh green.
 
 ## current
-- next: M7.2 (M0.1 is manual, left for a human)
+- next: M7.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -58,4 +59,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M7.1: mock-mcp scenario packs for red-team suite
+- unit M7.2: red-team suite part 1 (RT-01..05, RT-13, RT-16)

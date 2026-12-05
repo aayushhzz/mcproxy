@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
+use crate::audit::{AuditRecordDraft, AuditSink};
 use crate::auth::{AuthError, Principal};
 use crate::backend::{BackendClient, BackendRegistry, namespace_tool, split_namespaced_tool};
 use crate::config::{Config, PinMode, StdioTransportConfig};
@@ -221,6 +222,7 @@ struct ServerState {
     live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
     visible_snapshot: Mutex<Vec<Value>>,
     breakers: BTreeMap<String, Arc<CircuitBreaker>>,
+    audit: Option<Arc<AuditSink>>,
     in_flight: Mutex<HashMap<RequestId, (BackendClient, RequestId)>>,
 }
 
@@ -233,11 +235,20 @@ impl StdioServer {
     /// Resolve the stdio principal from config, compile policy, and start all configured backends
     /// using an empty in-memory lockfile.
     pub async fn new(config: Config) -> Result<Self, StdioInitError> {
-        Self::with_lockfile(config, Lockfile::default()).await
+        Self::with_lockfile_and_audit(config, Lockfile::default(), None).await
     }
 
     /// Construct a `StdioServer` with an explicit `Lockfile` (FR-PIN-2..FR-PIN-8).
     pub async fn with_lockfile(config: Config, lockfile: Lockfile) -> Result<Self, StdioInitError> {
+        Self::with_lockfile_and_audit(config, lockfile, None).await
+    }
+
+    /// Construct a `StdioServer` with explicit `Lockfile` and optional hash-chained `AuditSink`.
+    pub async fn with_lockfile_and_audit(
+        config: Config,
+        lockfile: Lockfile,
+        audit: Option<Arc<AuditSink>>,
+    ) -> Result<Self, StdioInitError> {
         let principal = Principal::from_stdio_config(&config)?;
         let policy = PolicyEngine::from_config(&config)?;
         let registry = Arc::new(BackendRegistry::start(&config.backends).await);
@@ -264,6 +275,7 @@ impl StdioServer {
             live_tools: Mutex::new(initial_live),
             visible_snapshot: Mutex::new(Vec::new()),
             breakers,
+            audit,
             in_flight: Mutex::new(HashMap::new()),
         });
 
@@ -481,6 +493,43 @@ fn handle_initialize(req: Request) -> Response {
     )
 }
 
+/// Emit an audit record if an `AuditSink` is attached to `state`.
+#[allow(clippy::too_many_arguments)]
+fn emit_stdio_audit(
+    state: &ServerState,
+    tool: Option<&str>,
+    backend: Option<&str>,
+    decision: &str,
+    rule_ids: Vec<String>,
+    outcome: &str,
+    error_code: Option<i32>,
+    event: Option<&str>,
+) {
+    if let Some(sink) = &state.audit {
+        let _ = sink.emit(AuditRecordDraft {
+            trace_id: "stdio".into(),
+            run_id: "stdio-run".into(),
+            agent_id: state.principal.agent_id.clone(),
+            user: state.principal.user.clone(),
+            method: "tools/call".into(),
+            tool: tool.map(str::to_string),
+            backend: backend.map(str::to_string),
+            risk_class: None,
+            decision: decision.into(),
+            rule_ids,
+            taint_labels: vec![],
+            taint_matches: 0,
+            pin_hash: None,
+            args_hash: None,
+            args_preview: None,
+            latency_ms: 0,
+            outcome: outcome.into(),
+            error_code,
+            event: event.map(str::to_string),
+        });
+    }
+}
+
 /// Re-fetch one backend's tools, re-run pin checks, and return `true` iff the host-visible list changed.
 async fn refresh_backend_tools(state: &ServerState, backend_id: &str) -> bool {
     let fresh = state.registry.list_backend_tools(backend_id).await;
@@ -533,7 +582,30 @@ async fn compute_visible_tools(state: &ServerState) -> Vec<Value> {
                     metadata: pinned_metadata,
                     ..
                 } => pinned_metadata,
-                PinCheckOutcome::UnpinnedHidden { .. } | PinCheckOutcome::DriftHidden { .. } => {
+                PinCheckOutcome::UnpinnedHidden { .. } => {
+                    emit_stdio_audit(
+                        state,
+                        Some(&namespaced),
+                        Some(&backend_id),
+                        "deny",
+                        vec![],
+                        "hidden",
+                        Some(codes::TOOL_UNPINNED),
+                        Some("tool_unpinned"),
+                    );
+                    continue;
+                }
+                PinCheckOutcome::DriftHidden { .. } => {
+                    emit_stdio_audit(
+                        state,
+                        Some(&namespaced),
+                        Some(&backend_id),
+                        "deny",
+                        vec![],
+                        "hidden",
+                        Some(codes::TOOL_DRIFT),
+                        Some("schema_drift"),
+                    );
                     continue;
                 }
             };
@@ -674,6 +746,16 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
                 diff,
                 ..
             } => {
+                emit_stdio_audit(
+                    state,
+                    Some(&namespaced),
+                    Some(backend_id),
+                    "deny",
+                    vec![],
+                    "tool_drift",
+                    Some(codes::TOOL_DRIFT),
+                    Some("schema_drift"),
+                );
                 return Response::error(
                     Some(client_id),
                     ErrorObject::new(
@@ -688,6 +770,16 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
                 );
             }
             PinCheckOutcome::UnpinnedHidden { live_hash, .. } => {
+                emit_stdio_audit(
+                    state,
+                    Some(&namespaced),
+                    Some(backend_id),
+                    "deny",
+                    vec![],
+                    "tool_unpinned",
+                    Some(codes::TOOL_UNPINNED),
+                    Some("tool_unpinned"),
+                );
                 return Response::error(
                     Some(client_id),
                     ErrorObject::new(
@@ -720,6 +812,16 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
     if let Some(schema) = pinned_schema
         && let Err(msg) = validate_tool_args(&schema, &args)
     {
+        emit_stdio_audit(
+            state,
+            Some(&namespaced),
+            Some(backend_id),
+            "deny",
+            vec![],
+            "schema_invalid_args",
+            Some(codes::INVALID_PARAMS),
+            Some("schema_invalid_args"),
+        );
         return Response::error(
             Some(client_id),
             ErrorObject::new(codes::INVALID_PARAMS, msg, None),
@@ -736,8 +838,29 @@ async fn handle_tools_call(state: &ServerState, req: Request) -> Response {
     let rule_refs: Vec<&str> = decision.rule_ids.iter().map(String::as_str).collect();
     let decision_id = format!("dec-{:?}", client_id);
     match decision.decision {
-        DecisionKind::Allow => {}
+        DecisionKind::Allow => {
+            emit_stdio_audit(
+                state,
+                Some(&namespaced),
+                Some(backend_id),
+                "allow",
+                decision.rule_ids.clone(),
+                "allowed",
+                None,
+                None,
+            );
+        }
         DecisionKind::Deny => {
+            emit_stdio_audit(
+                state,
+                Some(&namespaced),
+                Some(backend_id),
+                "deny",
+                decision.rule_ids.clone(),
+                "policy_denied",
+                Some(codes::POLICY_DENIED),
+                Some("policy_denied"),
+            );
             return Response::error(
                 Some(client_id),
                 ErrorObject::with_decision(
