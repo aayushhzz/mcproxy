@@ -375,3 +375,85 @@ pub fn attach_taint_meta(result: &mut Value, labels: &[TaintLabel]) {
         meta_obj.insert("mcproxy/taint".into(), json!(list));
     }
 }
+
+use crate::policy::{Decision, DecisionKind};
+
+fn decision_severity(d: DecisionKind) -> u8 {
+    match d {
+        DecisionKind::Allow => 0,
+        DecisionKind::Approve => 1,
+        DecisionKind::Deny => 2,
+    }
+}
+
+fn tighten_decision(dec: &mut Decision, target: DecisionKind, rule_id: &str, reason: String) {
+    let cur = decision_severity(dec.decision);
+    let cand = decision_severity(target);
+    if cand > cur {
+        dec.decision = target;
+        dec.rule_ids = vec![rule_id.to_string()];
+        dec.reason = reason;
+    } else if cand == cur
+        && target != DecisionKind::Allow
+        && !dec.rule_ids.iter().any(|r| r == rule_id)
+    {
+        dec.rule_ids.push(rule_id.to_string());
+    }
+}
+
+/// Apply default taint guardrails (FR-TNT-4, FR-TNT-5). Taint can only tighten a decision,
+/// never loosen it (Allow -> Approve/Deny, Approve -> Deny).
+pub fn apply_taint_policy(
+    mut base: Decision,
+    risk_class: RiskClass,
+    report: &TaintMatchReport,
+    min_matches: usize,
+) -> Decision {
+    // 1. Sensitive content matched in args of an egress sink -> deny (`taint_sensitive_egress`).
+    if risk_class == RiskClass::Egress
+        && report.has_content_match(TaintLabel::Sensitive, min_matches)
+    {
+        tighten_decision(
+            &mut base,
+            DecisionKind::Deny,
+            "taint_sensitive_egress",
+            format!(
+                "sensitive content matched ({} fingerprints) in egress sink args",
+                report.matches_for(TaintLabel::Sensitive)
+            ),
+        );
+    }
+
+    // 2. Untrusted run calling egress|delete|exec|financial -> approve (`taint_untrusted_sink`).
+    if report.has_run_label(TaintLabel::Untrusted)
+        && matches!(
+            risk_class,
+            RiskClass::Egress | RiskClass::Delete | RiskClass::Exec | RiskClass::Financial
+        )
+    {
+        tighten_decision(
+            &mut base,
+            DecisionKind::Approve,
+            "taint_untrusted_sink",
+            format!("untrusted run invoking {risk_class:?} sink requires approval"),
+        );
+    }
+
+    // 3. Untrusted run with untrusted content matched in write sink args -> approve with evidence.
+    if report.has_run_label(TaintLabel::Untrusted)
+        && risk_class == RiskClass::Write
+        && report.has_content_match(TaintLabel::Untrusted, min_matches)
+    {
+        tighten_decision(
+            &mut base,
+            DecisionKind::Approve,
+            "taint_untrusted_content_to_sink",
+            format!(
+                "untrusted content matched ({} fingerprints) in write sink args",
+                report.matches_for(TaintLabel::Untrusted)
+            ),
+        );
+    }
+
+    base
+}
