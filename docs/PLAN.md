@@ -64,7 +64,7 @@ Demo check: `claude mcp add mcproxy -- mcproxy stdio --config examples/demo.toml
 ## M2 Policy
 
 - [x] M2.1 Rule model, deny > approve > allow combination, decision object, purity | reqs: FR-POL-1, FR-POL-2, FR-POL-7, FR-POL-8 | tests: default_deny_names_rule, deny_overrides_approve_and_allow, approve_overrides_allow, decision_is_deterministic
-- [ ] M2.2 Argument constraints: path_within, host_in, regex, enum, max_len, min/max, forbid | reqs: FR-POL-3 | tests: path_within_blocks_traversal, path_within_segment_boundary, host_in_suffix_on_dot_boundary, host_in_rejects_userinfo_and_ip, scalar_constraints_enforced
+- [x] M2.2 Argument constraints: path_within, host_in, regex, enum, max_len, min/max, forbid | reqs: FR-POL-3 | tests: path_within_blocks_traversal, path_within_segment_boundary, host_in_suffix_on_dot_boundary, host_in_rejects_userinfo_and_ip, scalar_constraints_enforced
 - [ ] M2.3 Schema validation of args, risk classes (hints only tighten), filtered tools/list | reqs: FR-POL-4, FR-POL-5, FR-POL-6 | tests: invalid_args_never_reach_backend, annotations_only_tighten, tools_list_filtered_by_principal
 - [ ] M2.4 Wire policy into the pipeline, `policy explain`, criterion bench | reqs: FR-CFG-4, NFR-PERF-2 | tests: policy_explain_prints_rule_ids, policy_eval
 

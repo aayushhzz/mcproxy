@@ -12,9 +12,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M1.4 Backend tool namespacing (`namespace_tool`, `split_namespaced_tool`), cursor-following `tools/list` merge + host `max_page` pagination, and default `-32601` blocking of non-tool methods (`resources/*`, `prompts/*`, `completion/*`); tests `tools_namespaced_by_backend`, `separator_in_tool_name_rejected`, `tools_list_follows_cursors`, `resources_methods_blocked_by_default` red then green; checks.sh green.
 - M1.5 Concurrent `tools/call` routing, per-backend monotonic request ID remapping, `notifications/cancelled` forwarding with remapped `requestId`, and `notifications/progress` forwarding; `mock-mcp` updated with threaded delays + `report_cancelled`; tests `call_routes_to_backend`, `concurrent_ids_do_not_collide`, `cancel_forwarded_to_backend` red then green; checks.sh green.
 - M2.1 Pure policy engine (`crates/mcproxy/src/policy.rs`) with `deny > approve > allow > default_deny` precedence, wildcard tool globs, `when` taint predicates, and `Decision` object; tests `default_deny_names_rule`, `deny_overrides_approve_and_allow`, `approve_overrides_allow`, `decision_is_deterministic` red then green; checks.sh green.
+- M2.2 Policy argument constraints (`path_within` with percent-decode/traversal/segment-boundary checks, `host_in` with dot-boundary/scheme/userinfo/IP checks, anchored `regex`, `enum`, `max_len`, `min`/`max`, `forbid`, and closest-failure reporting); tests `path_within_blocks_traversal`, `path_within_segment_boundary`, `host_in_suffix_on_dot_boundary`, `host_in_rejects_userinfo_and_ip`, `scalar_constraints_enforced` red then green; checks.sh green.
 
 ## current
-- next: M2.2 (M0.1 is manual, left for a human)
+- next: M2.3 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -31,4 +32,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M2.1: pure policy rule model, precedence, decision object
+- unit M2.2: policy argument constraints (path_within, host_in, scalars)
