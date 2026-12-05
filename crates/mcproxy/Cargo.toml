@@ -11,6 +11,7 @@ name = "mcproxy"
 path = "src/main.rs"
 
 [dependencies]
+axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 humantime-serde = "1"

@@ -1,5 +1,6 @@
 //! Client-side and backend-side MCP transports (FR-PROTO-2, FR-PROTO-3).
 
+pub mod http;
 pub mod stdio;
 
 use thiserror::Error;
