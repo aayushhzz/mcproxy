@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::auth::{AuthError, JwtValidator, Principal};
-use crate::backend::{BackendRegistry, namespace_tool, split_namespaced_tool};
+use crate::backend::{BackendRegistry, BackendStatus, namespace_tool, split_namespaced_tool};
 use crate::config::{BackendCredentials, Config, OauthClientCredentialsConfig, PinMode};
 use crate::jsonrpc::{
     self, ErrorObject, Message, Notification, Request, RequestId, Response, ResponsePayload, codes,
@@ -27,7 +27,7 @@ use crate::policy::{
     DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
 };
 use crate::telemetry::{
-    TraceContext, extract_trace_context, record_decision_on_span, request_span,
+    MetricsRegistry, TraceContext, extract_trace_context, record_decision_on_span, request_span,
 };
 use crate::transport::TransportError;
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, negotiate_protocol_version};
@@ -308,6 +308,7 @@ struct HttpState {
     policy: PolicyEngine,
     lockfile: Mutex<Lockfile>,
     live_tools: Mutex<BTreeMap<String, Vec<Value>>>,
+    metrics: MetricsRegistry,
 }
 
 /// Streamable HTTP MCP proxy server.
@@ -356,11 +357,12 @@ impl HttpServer {
                 policy,
                 lockfile: Mutex::new(lockfile),
                 live_tools: Mutex::new(initial_live),
+                metrics: MetricsRegistry::new(),
             }),
         })
     }
 
-    /// Build the Axum `Router` with 4 MiB body limit on `POST /mcp` and RFC 9728 metadata.
+    /// Build the Axum `Router` with 4 MiB body limit, RFC 9728 metadata, `/health`, `/ready`, and `/metrics`.
     pub fn router(&self) -> Router {
         Router::new()
             .route("/mcp", post(handle_mcp_post))
@@ -368,9 +370,60 @@ impl HttpServer {
                 "/.well-known/oauth-protected-resource",
                 get(handle_protected_resource_metadata),
             )
+            .route("/health", get(handle_health))
+            .route("/ready", get(handle_ready))
+            .route("/metrics", get(handle_metrics))
             .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
+}
+
+async fn handle_health(State(state): State<Arc<HttpState>>) -> HttpResponse {
+    let mut backends = serde_json::Map::new();
+    for (id, status) in state.registry.health() {
+        let s = match status {
+            BackendStatus::Healthy => "healthy",
+            BackendStatus::Failed(_) => "failed",
+        };
+        backends.insert(id, Value::String(s.into()));
+    }
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "status": "ok", "backends": backends }).to_string(),
+    )
+        .into_response()
+}
+
+async fn handle_ready(State(state): State<Arc<HttpState>>) -> HttpResponse {
+    let all_required_up = state
+        .registry
+        .iter()
+        .all(|(_, h)| !h.config.required || h.status == BackendStatus::Healthy);
+    if all_required_up {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({ "ready": true }).to_string(),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({ "ready": false, "reason": "required backend unavailable" }).to_string(),
+        )
+            .into_response()
+    }
+}
+
+async fn handle_metrics(State(state): State<Arc<HttpState>>) -> HttpResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        state.metrics.render_prometheus(),
+    )
+        .into_response()
 }
 
 fn resource_metadata_url(state: &HttpState) -> String {

@@ -36,9 +36,10 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M6.1 Hash-chained JSONL `AuditSink` with size rotation, 100ms batched fsync, fail-closed `-32007`, `verify_audit_file`/`verify_audit_chain`, and `mcproxy audit verify <file>` CLI; tests `audit_record_has_required_fields`, `audit_verify_detects_edit`, `audit_failure_fails_closed`, `audit_rotation_links_chain` red then green; checks.sh green.
 - M6.2 Secret redaction (`audit::redact_secrets`, `redacted_args_preview` capped at 200 chars) applied to `AuditSink::emit` and `ApprovalQueue` previews; test `secrets_absent_from_audit_logs_spans` red then green; checks.sh green.
 - M6.3 OTel GenAI/MCP `tracing` spans (`telemetry::request_span`, `record_decision_on_span`), W3C `traceparent` parsing/extraction/injection toward HTTP backends, and OTLP/HTTP span export; tests `spans_have_decision_attributes`, `traceparent_propagated` red then green; checks.sh green.
+- M6.4 Prometheus `MetricsRegistry` exposing all 7 FR-OBS-3 series at `/metrics`, plus `/health` (liveness) and `/ready` (503 when a required backend is down); tests `metrics_exposes_required_series`, `ready_reflects_backends` red then green; checks.sh green.
 
 ## current
-- next: M6.4 (M0.1 is manual, left for a human)
+- next: M6.5 (M0.1 is manual, left for a human)
 
 ## decisions
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -55,4 +56,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M6.3: tracing spans, OTLP export, W3C traceparent propagation
+- unit M6.4: Prometheus /metrics registry, /health, and /ready endpoints

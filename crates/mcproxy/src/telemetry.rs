@@ -150,3 +150,139 @@ pub async fn export_otlp_span(
     });
     let _ = reqwest::Client::new().post(url).json(&payload).send().await;
 }
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Mutex;
+
+use crate::limits::BreakerState;
+
+#[derive(Default)]
+struct MetricsInner {
+    requests_total: BTreeMap<(String, String), u64>,
+    decision_duration_sum: f64,
+    decision_duration_count: u64,
+    backend_latency_sum: BTreeMap<String, f64>,
+    backend_latency_count: BTreeMap<String, u64>,
+    breaker_state: BTreeMap<String, f64>,
+    pending_approvals: usize,
+    blocked_total: BTreeMap<String, u64>,
+    output_bytes_total: BTreeMap<String, u64>,
+}
+
+/// Thread-safe Prometheus metrics registry exposing all FR-OBS-3 required series.
+#[derive(Default)]
+pub struct MetricsRegistry {
+    inner: Mutex<MetricsInner>,
+}
+
+impl MetricsRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn inc_requests(&self, method: &str, decision: &str) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        *g.requests_total
+            .entry((method.to_string(), decision.to_string()))
+            .or_insert(0) += 1;
+    }
+
+    pub fn observe_decision_duration(&self, secs: f64) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        g.decision_duration_sum += secs;
+        g.decision_duration_count += 1;
+    }
+
+    pub fn observe_backend_latency(&self, backend: &str, secs: f64) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        *g.backend_latency_sum
+            .entry(backend.to_string())
+            .or_insert(0.0) += secs;
+        *g.backend_latency_count
+            .entry(backend.to_string())
+            .or_insert(0) += 1;
+    }
+
+    pub fn set_breaker_state(&self, backend: &str, state: BreakerState) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        g.breaker_state
+            .insert(backend.to_string(), state.as_gauge_f64());
+    }
+
+    pub fn set_pending_approvals(&self, count: usize) {
+        self.inner.lock().expect("metrics lock").pending_approvals = count;
+    }
+
+    pub fn inc_blocked(&self, reason: &str) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        *g.blocked_total.entry(reason.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn add_output_bytes(&self, agent: &str, bytes: u64) {
+        let mut g = self.inner.lock().expect("metrics lock");
+        *g.output_bytes_total.entry(agent.to_string()).or_insert(0) += bytes;
+    }
+
+    /// Render all series in Prometheus text exposition format (`text/plain; version=0.0.4`).
+    pub fn render_prometheus(&self) -> String {
+        let g = self.inner.lock().expect("metrics lock");
+        let mut out = String::new();
+
+        out.push_str("# TYPE mcproxy_requests_total counter\n");
+        for ((method, decision), count) in &g.requests_total {
+            let _ = writeln!(
+                out,
+                "mcproxy_requests_total{{method=\"{method}\",decision=\"{decision}\"}} {count}"
+            );
+        }
+
+        out.push_str("# TYPE mcproxy_decision_duration_seconds summary\n");
+        let _ = writeln!(
+            out,
+            "mcproxy_decision_duration_seconds_sum {}",
+            g.decision_duration_sum
+        );
+        let _ = writeln!(
+            out,
+            "mcproxy_decision_duration_seconds_count {}",
+            g.decision_duration_count
+        );
+
+        out.push_str("# TYPE mcproxy_backend_latency_seconds summary\n");
+        for (backend, sum) in &g.backend_latency_sum {
+            let count = g.backend_latency_count.get(backend).copied().unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "mcproxy_backend_latency_seconds_sum{{backend=\"{backend}\"}} {sum}"
+            );
+            let _ = writeln!(
+                out,
+                "mcproxy_backend_latency_seconds_count{{backend=\"{backend}\"}} {count}"
+            );
+        }
+
+        out.push_str("# TYPE mcproxy_breaker_state gauge\n");
+        for (backend, val) in &g.breaker_state {
+            let _ = writeln!(out, "mcproxy_breaker_state{{backend=\"{backend}\"}} {val}");
+        }
+
+        out.push_str("# TYPE mcproxy_pending_approvals gauge\n");
+        let _ = writeln!(out, "mcproxy_pending_approvals {}", g.pending_approvals);
+
+        out.push_str("# TYPE mcproxy_blocked_total counter\n");
+        for (reason, count) in &g.blocked_total {
+            let _ = writeln!(out, "mcproxy_blocked_total{{reason=\"{reason}\"}} {count}");
+        }
+
+        out.push_str("# TYPE mcproxy_output_bytes_total counter\n");
+        for (agent, bytes) in &g.output_bytes_total {
+            let _ = writeln!(
+                out,
+                "mcproxy_output_bytes_total{{agent=\"{agent}\"}} {bytes}"
+            );
+        }
+
+        out
+    }
+}
