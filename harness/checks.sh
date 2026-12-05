@@ -85,6 +85,10 @@ gate typecheck "$TYPECHECK_CMD"
 gate lint "$LINT_CMD"
 gate build "$BUILD_CMD"
 gate spec "$SPEC_CMD"
+# Stop hook only: the run's unit must be ticked (spec gate proves its tests exist).
+UNIT_DONE_CMD=""
+if [ "${HARNESS_STOP_GATE:-}" = "1" ]; then UNIT_DONE_CMD="python3 harness/spec_trace.py --require-unit $UNIT"; fi
+gate unit_done "$UNIT_DONE_CMD"
 
 if [ "$FAILED" -ne 0 ]; then exit 1; fi
 echo "GATE PASS"

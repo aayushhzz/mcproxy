@@ -61,6 +61,14 @@ def main():
     for r in sorted(defined - claimed):
         errors.append(f"{r}: defined in docs/SPEC.md but claimed by no unit in docs/PLAN.md")
 
+    if len(sys.argv) == 3 and sys.argv[1] == "--require-unit":
+        want = sys.argv[2]
+        unit = next((m for m in units if m.group(2) == want), None)
+        if unit is None and re.fullmatch(r"M\d+\.\d+", want):
+            errors.append(f"{want}: no such unit in docs/PLAN.md")
+        elif unit is not None and unit.group(1) != "x":
+            errors.append(f"{want}: unit not ticked in docs/PLAN.md; finish it (tests named on the unit, checks green) before stopping")
+
     done = sum(1 for m in units if m.group(1) == "x")
     if errors:
         print("\n".join(errors), file=sys.stderr)

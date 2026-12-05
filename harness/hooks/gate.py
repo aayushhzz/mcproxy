@@ -122,7 +122,7 @@ def main():
             and not k.startswith("BASH_FUNC_")
             and k not in ("BASH_ENV", "ENV", "CDPATH", "PYTHONPATH")
         }
-        clean_env.update({"RUN_ID": run_id, "UNIT": unit, "TRACE_FILE": trace})
+        clean_env.update({"RUN_ID": run_id, "UNIT": unit, "TRACE_FILE": trace, "HARNESS_STOP_GATE": "1"})
         r = subprocess.run(
             ["bash", os.path.join(root, "harness", "checks.sh")],
             cwd=root,
