@@ -26,6 +26,9 @@ use crate::pin::{Lockfile, PinCheckOutcome, check_tool_pin};
 use crate::policy::{
     DecisionKind, EvalContext, PolicyCompileError, PolicyEngine, validate_tool_args,
 };
+use crate::telemetry::{
+    TraceContext, extract_trace_context, record_decision_on_span, request_span,
+};
 use crate::transport::TransportError;
 use crate::transport::stdio::{SUPPORTED_PROTOCOL_VERSIONS, negotiate_protocol_version};
 
@@ -212,6 +215,17 @@ impl HttpBackendClient {
         method: &str,
         params: Option<Value>,
     ) -> Result<Response, TransportError> {
+        self.request_with_id_and_trace(id, method, params, None)
+            .await
+    }
+
+    pub async fn request_with_id_and_trace(
+        &self,
+        id: RequestId,
+        method: &str,
+        params: Option<Value>,
+        traceparent: Option<&str>,
+    ) -> Result<Response, TransportError> {
         let body = jsonrpc::encode_str(&Message::Request(Request::new(id, method, params)))?;
         let mut req = self
             .http
@@ -225,6 +239,9 @@ impl HttpBackendClient {
         }
         if let Some(sid) = self.session_id.lock().await.as_ref() {
             req = req.header("mcp-session-id", sid);
+        }
+        if let Some(tp) = traceparent {
+            req = req.header("traceparent", tp);
         }
 
         let resp = req
@@ -497,8 +514,20 @@ async fn handle_mcp_post(
             wants_sse,
         ),
         Message::Request(req) => {
+            let trace_ctx = extract_trace_context(Some(&headers), req.params.as_ref());
+            let session_hdr = headers
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             let is_initialize = req.method == "initialize";
-            let resp = dispatch_http_request(&state, principal.as_ref(), req).await;
+            let resp = dispatch_http_request(
+                &state,
+                principal.as_ref(),
+                session_hdr.as_deref(),
+                &trace_ctx,
+                req,
+            )
+            .await;
             let new_session_id =
                 if is_initialize && matches!(resp.payload, ResponsePayload::Result(_)) {
                     let sid = generate_session_id();
@@ -517,6 +546,8 @@ async fn handle_mcp_post(
 async fn dispatch_http_request(
     state: &HttpState,
     principal: Option<&Principal>,
+    session_id: Option<&str>,
+    trace_ctx: &TraceContext,
     req: Request,
 ) -> Response {
     match req.method.as_str() {
@@ -555,7 +586,7 @@ async fn dispatch_http_request(
         }
         "ping" => Response::ok(req.id, json!({})),
         "tools/list" => handle_http_tools_list(state, principal, req).await,
-        "tools/call" => handle_http_tools_call(state, principal, req).await,
+        "tools/call" => handle_http_tools_call(state, principal, session_id, trace_ctx, req).await,
         other => Response::error(
             Some(req.id),
             ErrorObject::new(
@@ -624,6 +655,8 @@ async fn handle_http_tools_list(
 async fn handle_http_tools_call(
     state: &HttpState,
     principal: Option<&Principal>,
+    session_id: Option<&str>,
+    trace_ctx: &TraceContext,
     req: Request,
 ) -> Response {
     let client_id = req.id;
@@ -744,9 +777,21 @@ async fn handle_http_tools_call(
         );
     }
 
-    let decision = state
-        .policy
-        .evaluate(agent_id, &namespaced, &args, &EvalContext::default());
+    let span = request_span(
+        "tools/call",
+        Some(&namespaced),
+        session_id,
+        agent_id,
+        &trace_ctx.trace_id,
+    );
+    let decision = {
+        let _enter = span.enter();
+        let d = state
+            .policy
+            .evaluate(agent_id, &namespaced, &args, &EvalContext::default());
+        record_decision_on_span(&span, &d.decision.to_string(), &d.rule_ids, &[]);
+        d
+    };
     let rule_refs: Vec<&str> = decision.rule_ids.iter().map(String::as_str).collect();
     let decision_id = format!("dec-{:?}", client_id);
     match decision.decision {
@@ -777,8 +822,14 @@ async fn handle_http_tools_call(
 
     params.insert("name".into(), Value::String(local_tool.to_string()));
     let backend_req_id = backend_client.next_request_id();
+    let child_tp = trace_ctx.child_traceparent();
     match backend_client
-        .request_with_id(backend_req_id, "tools/call", Some(Value::Object(params)))
+        .request_with_id_and_trace(
+            backend_req_id,
+            "tools/call",
+            Some(Value::Object(params)),
+            Some(&child_tp),
+        )
         .await
     {
         Ok(mut r) => {

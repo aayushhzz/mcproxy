@@ -47,9 +47,23 @@ impl BackendClient {
         method: &str,
         params: Option<Value>,
     ) -> Result<Response, TransportError> {
+        self.request_with_id_and_trace(id, method, params, None)
+            .await
+    }
+
+    pub async fn request_with_id_and_trace(
+        &self,
+        id: RequestId,
+        method: &str,
+        params: Option<Value>,
+        traceparent: Option<&str>,
+    ) -> Result<Response, TransportError> {
         match self {
             Self::Stdio(c) => c.request_with_id(id, method, params).await,
-            Self::Http(c) => c.request_with_id(id, method, params).await,
+            Self::Http(c) => {
+                c.request_with_id_and_trace(id, method, params, traceparent)
+                    .await
+            }
         }
     }
 

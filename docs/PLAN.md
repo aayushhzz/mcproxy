@@ -107,7 +107,7 @@ Demo check: fetch an injected page, then try `web__http_post`; the call waits; `
 
 - [x] M6.1 Hash-chained audit sink, rotation, verify, fail closed | reqs: FR-AUD-1, FR-AUD-2, FR-AUD-4 | tests: audit_record_has_required_fields, audit_verify_detects_edit, audit_failure_fails_closed, audit_rotation_links_chain
 - [x] M6.2 Redaction everywhere | reqs: FR-AUD-3, NFR-SEC-3 | tests: secrets_absent_from_audit_logs_spans
-- [ ] M6.3 Tracing spans, OTLP export, traceparent propagation | reqs: FR-OBS-1, FR-OBS-2 | tests: spans_have_decision_attributes, traceparent_propagated
+- [x] M6.3 Tracing spans, OTLP export, traceparent propagation | reqs: FR-OBS-1, FR-OBS-2 | tests: spans_have_decision_attributes, traceparent_propagated
 - [ ] M6.4 Prometheus metrics, /health, /ready | reqs: FR-OBS-3, FR-OBS-4 | tests: metrics_exposes_required_series, ready_reflects_backends
 - [ ] M6.5 Hot reload, graceful shutdown, fail-closed internals | reqs: FR-CFG-3, NFR-REL-2, NFR-SEC-1 | tests: reload_swaps_policy_atomically, bad_reload_keeps_old_config, graceful_shutdown_drains, internal_error_fails_closed
 
