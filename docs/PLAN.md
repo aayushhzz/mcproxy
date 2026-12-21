@@ -47,7 +47,7 @@ That is a stdio-only proxy with policy, pinning, taint and approvals — the cor
 
 ## M0 Foundations
 
-- [ ] M0.1 Verify protocol facts against official docs (MCP versions, Streamable HTTP headers, auth spec, RFC 8707/9728, OTel MCP semconv) into docs/notes/protocol.md | reqs: FR-PROTO-1 | tests: manual
+- [x] M0.1 Verify protocol facts against official docs (MCP versions, Streamable HTTP headers, auth spec, RFC 8707/9728, OTel MCP semconv) into docs/notes/protocol.md | reqs: FR-PROTO-1 | tests: manual
 - [x] M0.2 Workspace hygiene: forbid unsafe, cargo-deny config, CI workflow running harness/checks.sh | reqs: NFR-SEC-2, NFR-SEC-4 | tests: crate_forbids_unsafe
 - [x] M0.3 Config model, strict TOML parsing, check-config command | reqs: FR-CFG-1, FR-CFG-2 | tests: config_example_parses, config_unknown_key_rejected, config_secret_literal_rejected
 - [x] M0.4 JSON-RPC 2.0 codec and error codes | reqs: FR-PROTO-4 | tests: jsonrpc_roundtrip_request, jsonrpc_rejects_invalid_version, jsonrpc_error_codes_match_spec
@@ -130,3 +130,17 @@ Demo check: docker compose up; one blocked call shows as a red span in Jaeger an
 - [x] M8.2 `mcproxy protect` single-backend stdio wrap | reqs: FR-WRAP-1 | tests: protect_wraps_stdio_backend_and_allows_read
 - [x] M8.3 `mcproxy init` client import and rewrite | reqs: FR-WRAP-2, FR-WRAP-3 | tests: init_imports_stdio_server_and_rewrites_client
 - [x] M8.4 Release workflow and install script | reqs: NFR-OPS-2 | tests: install_script_points_at_github_releases, release_workflow_lists_linux_arm64
+
+## M9 CX Guardrails
+
+- [x] M9.0 Land SPEC/PLAN CX deltas (autonomy, fatigue, RT-19+) | reqs: FR-POL-9, FR-HITL-7 | tests: manual
+- [x] M9.1 Schema-path scan + preference_manipulation | reqs: FR-SCAN-1, FR-SCAN-2 | tests: rt_19_schema_field_poison, rt_20_preference_bias, scan_flags_preference_manipulation, scan_schema_path_attribution
+- [x] M9.2 Response UI/FE heuristics + sink tighten | reqs: FR-SCAN-3, FR-TNT-4 | tests: rt_22_user_impersonation_response, rt_23_false_error_response
+- [x] M9.3 Puppet + tool-transfer composition | reqs: FR-TNT-8 | tests: rt_21_puppet, rt_24_tool_transfer
+- [x] M9.4 OOS secrets, shell metachar, SSRF blocklist | reqs: FR-POL-3 | tests: rt_25_oos_param, rt_26_shell_metachar, rt_27_ssrf_blocklist
+- [x] M9.5 Autonomy automated/supervised + approval fatigue + risk-drift | reqs: FR-POL-9, FR-HITL-7, FR-HITL-9 | tests: rt_28_approval_fatigue, rt_32_goal_drift, rt_28b_automated_no_hitl_wait
+- [x] M9.6 Shadow backend + unavailable/deny UX | reqs: FR-BE-7, FR-POL-7 | tests: rt_29_undeclared_backend, rt_18b_tool_unavailable_shape, rt_19b_deny_reason_plain
+- [x] M9.7 Aggregation exfil | reqs: FR-TNT-9 | tests: rt_31_aggregation_exfil
+- [x] M9.8 Backend TLS cert pin | reqs: FR-BE-7 | tests: rt_30_backend_cert_pin
+- [x] M9.9 Mixed attacks + approval context + canary | reqs: FR-HITL-8, FR-SCAN-1, FR-SCAN-3 | tests: rt_34_mixed_pm_ui, rt_35_mixed_pi_fe, rt_17b_approval_context_fields, rt_20b_canary_exfil_demo
+- [x] M9.10 Allow-path bench note + autonomy docs | reqs: NFR-PERF-1, FR-POL-9 | tests: e2e_bench_m8_scanners_smoke

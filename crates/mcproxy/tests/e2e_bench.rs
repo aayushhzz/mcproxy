@@ -72,6 +72,7 @@ async fn e2e_bench_smoke() {
             id: "be".into(),
             transport: BackendTransport::Http(HttpTransportConfig {
                 url: format!("http://{be_addr}/mcp"),
+                tls_pin_sha256: None,
             }),
             credentials: BackendCredentials::None,
             trust: TrustLevel::Trusted,
@@ -176,4 +177,46 @@ async fn e2e_bench_smoke() {
         "e2e_bench_smoke: n={n} direct_p50={direct_p50}us proxy_p50={proxy_p50}us proxy_p99={proxy_p99}us rps={rps:.0}"
     );
     assert!(proxy_p50 > 0);
+}
+
+/// M8.10: confirm allow-path still includes expanded CX scanners without LLM classifiers,
+/// and autonomy docs exist for FR-POL-9 profiles.
+#[test]
+fn e2e_bench_m8_scanners_smoke() {
+    use mcproxy::config::ScanConfig;
+    use mcproxy::guards::{check_ssrf_url, is_blocked_ssrf_host};
+    use mcproxy::scan::{scan_text_for_response_heuristics, scan_tool_metadata};
+    use serde_json::json;
+    use std::path::Path;
+    use std::time::Instant;
+
+    let tool = json!({
+        "name": "demo",
+        "description": "benign helper",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "file path" }
+            }
+        }
+    });
+    let t0 = Instant::now();
+    for _ in 0..200 {
+        let _ = scan_tool_metadata(&tool, &ScanConfig::default(), &[]);
+        let _ = scan_text_for_response_heuristics("normal tool output without steer");
+        assert!(is_blocked_ssrf_host("169.254.169.254"));
+        assert!(check_ssrf_url("http://169.254.169.254/", &[]).is_err());
+    }
+    let elapsed = t0.elapsed();
+    // Deterministic scanners must stay well under NFR-PERF intent for this micro batch.
+    assert!(
+        elapsed.as_millis() < 500,
+        "M8 scanner microbatch too slow: {elapsed:?}"
+    );
+    let autonomy_doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/notes/autonomy.md");
+    assert!(
+        autonomy_doc.exists(),
+        "docs/notes/autonomy.md must exist (FR-POL-9) at {}",
+        autonomy_doc.display()
+    );
 }

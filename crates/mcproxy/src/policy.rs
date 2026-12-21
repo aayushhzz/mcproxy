@@ -80,6 +80,7 @@ struct CompiledArgConstraint {
     min: Option<f64>,
     max: Option<f64>,
     forbid: bool,
+    allow_shell_meta: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +149,88 @@ impl PolicyEngine {
             .get(tool_name)
             .copied()
             .unwrap_or_else(|| crate::profile::infer_risk_class(tool_name, None));
+
+        // Secret-like argument keys are denied unless a matching rule constrains that pointer.
+        let secret_keys = crate::guards::secret_coercion_keys(args);
+        if !secret_keys.is_empty() {
+            let covered = self.rules.iter().any(|rule| {
+                agent_matches(&rule.agents, agent_id)
+                    && tool_matches(&rule.tools, tool_name)
+                    && matches!(rule.effect, Effect::Allow | Effect::Approve)
+                    && secret_keys.iter().all(|k| {
+                        let ptr = if k.starts_with('/') {
+                            k.clone()
+                        } else {
+                            format!("/{}", k.replace('.', "/"))
+                        };
+                        rule.args
+                            .iter()
+                            .any(|c| c.pointer == ptr || c.pointer == *k)
+                    })
+            });
+            if !covered {
+                return Decision {
+                    decision: DecisionKind::Deny,
+                    rule_ids: vec!["oos_secret_param".into()],
+                    reason: format!(
+                        "out-of-scope secret-like parameter(s): {}",
+                        secret_keys.join(", ")
+                    ),
+                    risk_class,
+                    eval_us: started.elapsed().as_micros() as u64,
+                };
+            }
+        }
+
+        // Exec tools: reject shell metacharacters unless allow_shell_meta on a matching rule.
+        if risk_class == RiskClass::Exec && crate::guards::args_contain_shell_meta(args) {
+            let allows_meta = self.rules.iter().any(|rule| {
+                agent_matches(&rule.agents, agent_id)
+                    && tool_matches(&rule.tools, tool_name)
+                    && matches!(rule.effect, Effect::Allow | Effect::Approve)
+                    && rule.args.iter().any(|c| c.allow_shell_meta)
+            });
+            if !allows_meta {
+                return Decision {
+                    decision: DecisionKind::Deny,
+                    rule_ids: vec!["shell_metachar".into()],
+                    reason: "exec tool arguments contain shell metacharacters".into(),
+                    risk_class,
+                    eval_us: started.elapsed().as_micros() as u64,
+                };
+            }
+        }
+
+        // Egress / host_in: default SSRF blocklist for URL-shaped args (FR-POL-3).
+        if risk_class == RiskClass::Egress {
+            let mut explicit_hosts = Vec::new();
+            for rule in &self.rules {
+                if agent_matches(&rule.agents, agent_id)
+                    && tool_matches(&rule.tools, tool_name)
+                    && matches!(rule.effect, Effect::Allow | Effect::Approve)
+                {
+                    for c in &rule.args {
+                        if let Some(hosts) = &c.host_in {
+                            for h in hosts {
+                                match h {
+                                    HostPattern::Exact(s) => explicit_hosts.push(s.clone()),
+                                    HostPattern::WildcardSuffix(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Err(msg) = scan_args_for_ssrf(args, &explicit_hosts) {
+                return Decision {
+                    decision: DecisionKind::Deny,
+                    rule_ids: vec!["ssrf_blocked".into()],
+                    reason: msg,
+                    risk_class,
+                    eval_us: started.elapsed().as_micros() as u64,
+                };
+            }
+        }
 
         let mut deny_ids = Vec::new();
         let mut approve_ids = Vec::new();
@@ -350,6 +433,7 @@ fn compile_constraint(
         min: cfg.min,
         max: cfg.max,
         forbid: cfg.forbid.unwrap_or(false),
+        allow_shell_meta: cfg.allow_shell_meta.unwrap_or(false),
     })
 }
 
@@ -527,6 +611,22 @@ fn check_host_in(
         return Err("URL missing host");
     };
 
+    // SSRF defaults: block metadata/loopback/link-local unless explicitly allowlisted.
+    let host_s = match &host {
+        Host::Domain(d) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Host::Ipv4(ip) => ip.to_string(),
+        Host::Ipv6(ip) => ip.to_string(),
+    };
+    let explicitly_listed = patterns.iter().any(|p| match p {
+        HostPattern::Exact(h) => {
+            h.eq_ignore_ascii_case(&host_s) || h.eq_ignore_ascii_case(&format!("[{host_s}]"))
+        }
+        HostPattern::WildcardSuffix(_) => false,
+    });
+    if crate::guards::is_blocked_ssrf_host(&host_s) && !explicitly_listed {
+        return Err("ssrf_blocked host");
+    }
+
     let matched = match host {
         Host::Ipv4(ip) => {
             let s = ip.to_string();
@@ -559,6 +659,34 @@ fn check_host_in(
     } else {
         Err("host not in allowlist")
     }
+}
+
+/// Walk args for URL-looking strings and apply default SSRF blocklist.
+fn scan_args_for_ssrf(args: &Value, explicit_allow: &[String]) -> Result<(), String> {
+    match args {
+        Value::String(s) => {
+            if looks_like_url(s) {
+                crate::guards::check_ssrf_url(s, explicit_allow)?;
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                scan_args_for_ssrf(v, explicit_allow)?;
+            }
+        }
+        Value::Object(m) => {
+            for v in m.values() {
+                scan_args_for_ssrf(v, explicit_allow)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn looks_like_url(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 fn agent_matches(patterns: &[String], agent_id: &str) -> bool {

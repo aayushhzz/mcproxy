@@ -16,6 +16,8 @@ fn submission(agent: &str, run: &str, tool: &str, args: serde_json::Value) -> Ap
         args,
         reasons: vec!["writes-need-human".into()],
         taint_matches: 0,
+        taint_labels: vec![],
+        why_flagged: String::new(),
     }
 }
 

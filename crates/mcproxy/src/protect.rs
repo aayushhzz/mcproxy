@@ -89,7 +89,10 @@ fn wrap_http_backend(backend_id: &str, url: &str, profile: SecurityProfile) -> C
         },
         backends: vec![BackendConfig {
             id: backend_id.into(),
-            transport: BackendTransport::Http(HttpTransportConfig { url: url.into() }),
+            transport: BackendTransport::Http(HttpTransportConfig {
+                url: url.into(),
+                tls_pin_sha256: None,
+            }),
             credentials: BackendCredentials::None,
             trust: TrustLevel::Untrusted,
             sensitive: false,

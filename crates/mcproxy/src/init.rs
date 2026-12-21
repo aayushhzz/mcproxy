@@ -260,7 +260,10 @@ fn stdio_backend(
 fn http_backend(id: &str, url: &str) -> BackendConfig {
     BackendConfig {
         id: id.into(),
-        transport: BackendTransport::Http(HttpTransportConfig { url: url.into() }),
+        transport: BackendTransport::Http(HttpTransportConfig {
+            url: url.into(),
+            tls_pin_sha256: None,
+        }),
         credentials: BackendCredentials::None,
         trust: TrustLevel::Untrusted,
         sensitive: false,

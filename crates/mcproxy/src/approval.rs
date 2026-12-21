@@ -29,6 +29,10 @@ pub struct ApprovalSubmission {
     pub args: Value,
     pub reasons: Vec<String>,
     pub taint_matches: usize,
+    /// Active taint labels for operator context (FR-HITL-8).
+    pub taint_labels: Vec<String>,
+    /// Plain-language why this was flagged (FR-HITL-8).
+    pub why_flagged: String,
 }
 
 /// Public view of a pending approval (FR-HITL-1). Never carries raw unredacted secrets.
@@ -43,6 +47,10 @@ pub struct ApprovalRequest {
     pub args_preview: String,
     pub reasons: Vec<String>,
     pub taint_matches: usize,
+    #[serde(default)]
+    pub taint_labels: Vec<String>,
+    #[serde(default)]
+    pub why_flagged: String,
     pub expires_at_unix: u64,
 }
 
@@ -137,6 +145,8 @@ impl ApprovalQueue {
             args_preview: preview,
             reasons: sub.reasons,
             taint_matches: sub.taint_matches,
+            taint_labels: sub.taint_labels,
+            why_flagged: sub.why_flagged,
             expires_at_unix: now_unix + self.timeout.as_secs(),
         };
 
