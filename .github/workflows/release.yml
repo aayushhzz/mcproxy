@@ -1,0 +1,58 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p mcproxy
+      - run: |
+          mkdir -p dist
+          cp target/release/mcproxy dist/mcproxy
+          tar -czf dist/mcproxy-linux-x86_64.tar.gz -C dist mcproxy
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mcproxy-linux-x86_64.tar.gz
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p mcproxy
+      - run: |
+          mkdir -p dist
+          cp target/release/mcproxy dist/mcproxy
+          tar -czf dist/mcproxy-linux-aarch64.tar.gz -C dist mcproxy
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mcproxy-linux-aarch64.tar.gz
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p mcproxy
+      - run: |
+          mkdir -p dist
+          cp target/release/mcproxy dist/mcproxy
+          arch="$(uname -m)"
+          case "$arch" in
+            arm64) suffix=aarch64 ;;
+            x86_64) suffix=x86_64 ;;
+            *) echo "unsupported macOS arch: $arch" >&2; exit 1 ;;
+          esac
+          tar -czf "dist/mcproxy-darwin-${suffix}.tar.gz" -C dist mcproxy
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mcproxy-darwin-*.tar.gz

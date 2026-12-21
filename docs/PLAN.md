@@ -40,6 +40,7 @@ Sizes are relative effort (S ≈ a sitting, M ≈ a day, L ≈ several days of f
 | M5 Taint, HITL, limits | exfiltration blocked, approvals CLI, loops and dead backends contained | L |
 | M6 Audit & observability | hash-chained audit, OTel traces in Jaeger, Prometheus metrics | M |
 | M7 Red team, bench, ship | RT-01..18 green, benchmark report, README, demo | M |
+| M8 Zero-config adoption | `protect`, `init`, profiles, release installer | M |
 
 **MVP cut** (if you need something showable early): M0, M1, M2, M3, M5.1–M5.5, M6.1, and RT-01, 02, 04, 05, 06.
 That is a stdio-only proxy with policy, pinning, taint and approvals — the core story without HTTP auth.
@@ -122,3 +123,10 @@ Demo check: docker compose up; one blocked call shows as a red span in Jaeger an
 - [x] M7.5 End-to-end benchmark harness and docs/BENCHMARKS.md | reqs: NFR-PERF-1, NFR-PERF-3, NFR-OPS-1 | tests: e2e_bench_smoke
 - [x] M7.6 README, examples, docker-compose, Grafana JSON, coverage report in CI | reqs: NFR-QA-1 | tests: example_configs_validate
 - [ ] M7.7 Record the 2-minute demo (RT-01 and RT-06) | reqs: NFR-OPS-1 | tests: manual
+
+## M8 Zero-config adoption
+
+- [x] M8.1 Security profiles and path traversal guard | reqs: FR-CFG-5 | tests: profile_standard_allows_read_tool_without_custom_rules, profile_standard_holds_egress_for_approval, profile_standard_denies_path_traversal
+- [x] M8.2 `mcproxy protect` single-backend stdio wrap | reqs: FR-WRAP-1 | tests: protect_wraps_stdio_backend_and_allows_read
+- [x] M8.3 `mcproxy init` client import and rewrite | reqs: FR-WRAP-2, FR-WRAP-3 | tests: init_imports_stdio_server_and_rewrites_client
+- [x] M8.4 Release workflow and install script | reqs: NFR-OPS-2 | tests: install_script_points_at_github_releases, release_workflow_lists_linux_arm64

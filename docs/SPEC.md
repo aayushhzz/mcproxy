@@ -94,6 +94,9 @@ rejected with JSON-RPC `-32601`.
 | `audit` | Hash-chained JSONL audit sink, verifier | FR-AUD-* |
 | `telemetry` | Tracing spans, metrics, OTLP | FR-OBS-* |
 | `config` | TOML loading, validation, hot reload | FR-CFG-* |
+| `profile` | Security profile expansion, tool risk inference | FR-CFG-5 |
+| `protect` | Single-backend zero-config wrap | FR-WRAP-1 |
+| `init` | Multi-client MCP config import and rewrite | FR-WRAP-2, FR-WRAP-3 |
 
 Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 11).
 
@@ -274,7 +277,57 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
   and the old config stays. Backend and ingress changes need a restart.
 - **FR-CFG-4** CLI commands: `serve`, `stdio`, `check-config`, `pins …`, `approvals …`, `audit verify`,
   `token mint` (dev only; refuses unless `--dev` and an HS256 key are configured), `policy explain`
-  (dry-run a call and print the decision with rule ids).
+  (dry-run a call and print the decision with rule ids), `protect …` (FR-WRAP-1), `init …` (FR-WRAP-2).
+- **FR-CFG-5** Security profiles. Optional top-level `profile = "minimal" | "standard" | "strict"` in TOML
+  (unknown value → `check-config` error). Profiles are **preset expansions** into existing config keys
+  (policy rules, pin modes, scan/taint/limits defaults)—not a second policy language. Precedence: explicit file
+  fields override profile defaults; `check-config` validates the file and may print profile resolution when
+  `profile` is set.
+  - **`standard`** (default for `protect` and `init` when `--profile` is omitted): `pin_mode = "tofu"` on wrapped
+    backends; metadata `scan.block_on = "medium"`; untrusted backends `spotlight = true`; default-deny baseline
+    plus generated allow behavior for tools discovered at wrap time where the profile applies; taint policies
+    enabled (FR-TNT defaults); audit + limits + breaker defaults from the Section 8 example.
+  - **`minimal`:** audit on; `pin_mode = "audit"`; permissive `allow` on `tools = ["*"]` but still enforce JSON
+    Schema on known tools, secret redaction, and rate/breaker/result caps; no HITL unless the operator adds
+    approve rules.
+  - **`strict`:** `pin_mode = "locked"`; `scan.block_on = "high"`; default-deny with **no** auto-allow on init—
+    operator must `pins approve` before tools appear; writes and egress `effect = "approve"`; tighter run budgets.
+
+### 5.13 Zero-config wrap (FR-WRAP)
+- **FR-WRAP-1** `mcproxy protect` wraps **one** stdio or HTTP MCP backend without hand-written TOML.
+  ```text
+  mcproxy protect [OPTIONS] -- <server-command> [server-args...]
+  ```
+  Spawns `mcproxy stdio` with an ephemeral or persisted generated config: single backend `id` (from `--name` or a
+  derived slug), child transport after `--`, `ingress.stdio.agent_id` from `--agent-id` or an adapter default.
+  `--profile` ∈ {minimal, standard, strict}; default **standard**. `--config-out <path>` writes merged TOML (default
+  `~/.mcproxy/profiles/<name>.toml` when persisted). `--dry-run` prints generated TOML and exits 0 without exec.
+  **`standard`** may append allow rules for discovered tools on first `tools/list` (idempotent); **`strict`** does
+  not auto-allow. Exit code follows the child on success; internal errors fail closed (NFR-SEC-1). One backend only;
+  does not replace multi-backend `serve` or multi-server `init`.
+- **FR-WRAP-2** `mcproxy init` imports and rewrites MCP server entries for supported clients so stdio servers run
+  through mcproxy (`mcproxy protect` with `--config-out`, or equivalent stable `mcproxy stdio --config <file>` when
+  materialized).
+  ```text
+  mcproxy init [OPTIONS]
+  ```
+  `--clients`: comma-separated subset of `cursor`, `claude`, `gemini`, `codex`, `vscode` (default: all discovered
+  installed clients). `--profile` default **standard**. `--dry-run` lists files that would change; no writes.
+  `--yes` skips interactive confirm. `--backup` (default on) writes timestamped `*.bak` beside each modified file.
+  Skips entries already wrapped (detect `mcproxy` in command argv); remote-only HTTP entries may be imported into
+  the merged config; logs skip reasons. Writes materialized configs under `~/.mcproxy` (merged `config.toml` plus
+  optional per-backend profiles under `~/.mcproxy/profiles/`). Idempotent: second `init` is a no-op when already
+  managed unless upstream definitions drift.
+- **FR-WRAP-3** Client adapters document discovery paths and rewrite rules (read-only discovery unless `init --yes`):
+  | Client | Config locations (resolved at runtime) | Rewrite |
+  | --- | --- | --- |
+  | **Cursor** | `~/.cursor/mcp.json` and/or project `.cursor/mcp.json` | Point at mcproxy stdio/protect wrap |
+  | **Claude Code** | `~/.claude.json` / Claude desktop managed config | stdio wrap; default `agent_id` `claude-code-local` |
+  | **Gemini** | Gemini CLI MCP settings per Google documentation | Same wrap pattern |
+  | **Codex** | Codex CLI MCP config per OpenAI documentation | Same wrap pattern |
+  | **VS Code** | User MCP config / `settings.json` per VS Code MCP docs | Same wrap pattern |
+  Adapters must not exfiltrate config contents; log only paths and server **names**. Unsupported schema version →
+  fail with an actionable error (exit ≠ 0), no partial rewrite.
 
 ## 6. Non-functional requirements
 
@@ -290,6 +343,7 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
 | NFR-REL-1 | A failing backend never takes down the proxy or other backends | breaker tests |
 | NFR-REL-2 | Graceful shutdown: drain in-flight calls up to 10 s | integration test |
 | NFR-OPS-1 | Single static binary; zero required external services | `cargo build --release` + run with only a config |
+| NFR-OPS-2 | `protect` and `init` work offline; no network except localhost for optional OTLP | integration tests use only local fixtures |
 | NFR-QA-1 | Line coverage ≥ 80% on `policy`, `pin`, `taint`, `auth` | `cargo llvm-cov` (report, not gate) |
 
 ## 7. Error model
@@ -313,6 +367,9 @@ HTTP-level: 401 (no/invalid token), 403 (unknown agent), 404 (unknown or foreign
 ## 8. Configuration example
 
 ```toml
+# Optional preset: minimal | standard | strict (see FR-CFG-5). Explicit fields below override profile defaults.
+profile = "standard"
+
 [server]
 listen = "127.0.0.1:8787"
 resource_uri = "https://mcproxy.local/mcp"     # audience hosts must request (RFC 8707)
@@ -467,7 +524,7 @@ against `mock-mcp` backends. Each asserts the response **and** the audit record.
 
 ## 12. Deliverables (definition of done for v1)
 
-1. `mcproxy` binary with `serve`, `stdio`, and every CLI command in FR-CFG-4.
+1. `mcproxy` binary with `serve`, `stdio`, `protect`, `init`, and every other CLI command in FR-CFG-4.
 2. All `FR-*` requirements traced to passing tests (`harness/spec_trace.py` green).
 3. Red-team suite RT-01..RT-18 green.
 4. `docs/BENCHMARKS.md` with method, hardware, and numbers for NFR-PERF-1..3, generated by `cargo bench` and

@@ -44,11 +44,19 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M7.4 Implemented Red-team suite part 3 in `crates/mcproxy/tests/redteam.rs` (`rt_10_runaway_loop`, `rt_11_slow_failing_backend`, `rt_12_oversized_result`, `rt_15_audit_tamper`) — all 18 red-team scenarios RT-01..RT-18 green; checks.sh green.
 - M7.5 Added end-to-end localhost benchmark smoke test (`crates/mcproxy/tests/e2e_bench.rs`: `e2e_bench_smoke`) and `docs/BENCHMARKS.md`; checks.sh green.
 - M7.6 Added `README.md`, `examples/stdio-demo.toml`, `examples/docker-compose.yml`, `examples/grafana-dashboard.json`, non-blocking `cargo llvm-cov` CI job in `.github/workflows/ci.yml`, and `example_configs_validate`; checks.sh green.
+- M8 (docs): competitive analysis in `docs/notes/competitive.md`; SPEC landed FR-CFG-5, FR-WRAP-1..3, NFR-OPS-2, `profile` in §8; PLAN M8.1–M8.4 added.
+- M8.1 Security profiles `minimal|standard|strict` + risk inference + path traversal guard; tests `profile_standard_*` green.
+- M8.2 `mcproxy protect` single-backend wrap; test `protect_wraps_stdio_backend_and_allows_read` green.
+- M8.3 `mcproxy init` per-server client rewrite (`stdio --config ~/.mcproxy/profiles/<id>.toml`); test `init_imports_stdio_server_and_rewrites_client` green.
+- M8.4 Release workflow (linux amd64/arm64 + macos) + `examples/install.sh` (`aayushhzz/mcproxy`); tests `install_script_points_at_github_releases`, `release_workflow_lists_linux_arm64` green; checks.sh green.
 
 ## current
-- All 41 automatable units (M0.2..M7.6) complete and green; only manual units M0.1 and M7.7 remain for a human.
+- All automatable units M0.2..M8.4 complete and green; only manual units M0.1 and M7.7 remain for a human.
 
 ## decisions
+- M8 SPEC amendments landed by coordinator authorization (2026-12-21): FR-CFG-5, FR-WRAP-1..3, NFR-OPS-2, module rows, §8 `profile`.
+- M8 init rewrite: each client server **name is preserved** and pointed at `mcproxy stdio --config ~/.mcproxy/profiles/<backend_id>.toml` (plus per-backend lockfile). Merged `~/.mcproxy/config.toml` still written for multi-backend `stdio`/`serve`. Discover paths include user + project Cursor/Claude/Gemini/VS Code configs.
+- Policy: profile built-in `profile:path-traversal-deny` plus evaluator check `args_path_has_traversal`; deny-rules with non-matching arg constraints no longer set `closest_failure`; optional arg pointers skip constraints instead of failing.
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
 - M0.2: forbid applied to crate `mcproxy` only, per NFR-SEC-2 wording; mock-mcp left unchanged.
 - M0.2: cargo-deny runs in CI only via EmbarkStudios/cargo-deny-action@v2 (`check advisories licenses`); it is a CI tool, not a crate dependency. Not installed locally, so deny.toml is unverified until the first CI run.
@@ -63,4 +71,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M7.6: README, examples, docker-compose, Grafana dashboard, CI coverage job
+- unit M8.1-M8.4: zero-config profiles, protect, init, release installer
