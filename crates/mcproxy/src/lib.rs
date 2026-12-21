@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod backend;
 pub mod config;
+pub mod guards;
 pub mod jsonrpc;
 pub mod limits;
 pub mod pin;

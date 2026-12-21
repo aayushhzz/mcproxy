@@ -160,6 +160,9 @@ pub struct StdioTransportConfig {
 #[serde(deny_unknown_fields)]
 pub struct HttpTransportConfig {
     pub url: String,
+    /// Lowercase hex SHA-256 of the leaf certificate DER (FR-BE-7).
+    #[serde(default)]
+    pub tls_pin_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -250,11 +253,21 @@ pub enum RiskClass {
     Financial,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autonomy {
+    #[default]
+    Supervised,
+    Automated,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     pub id: String,
     pub limits: Option<AgentLimitsConfig>,
+    #[serde(default)]
+    pub autonomy: Autonomy,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -301,6 +314,8 @@ pub struct ArgConstraintConfig {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub forbid: Option<bool>,
+    /// When true, exec-risk shell metachar checks are skipped for this argument.
+    pub allow_shell_meta: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -331,6 +346,9 @@ pub struct LimitsConfig {
     pub max_result_bytes: usize,
     #[serde(default)]
     pub breaker: BreakerConfig,
+    /// Per-run pending approval budget before fatigue harden (FR-HITL-7).
+    #[serde(default = "default_approval_budget")]
+    pub approval_budget: u32,
 }
 
 impl Default for LimitsConfig {
@@ -345,8 +363,13 @@ impl Default for LimitsConfig {
             default_backend_timeout: default_backend_timeout(),
             max_result_bytes: default_max_result_bytes(),
             breaker: BreakerConfig::default(),
+            approval_budget: default_approval_budget(),
         }
     }
+}
+
+fn default_approval_budget() -> u32 {
+    5
 }
 
 fn default_approval_timeout() -> Duration {

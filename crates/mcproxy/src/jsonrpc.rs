@@ -28,6 +28,7 @@ pub mod codes {
     pub const LOOP_DETECTED: i32 = -32006;
     pub const AUDIT_UNAVAILABLE: i32 = -32007;
     pub const RESULT_TOO_LARGE: i32 = -32008;
+    pub const BACKEND_CERT_MISMATCH: i32 = -32004;
 }
 
 /// Errors produced while decoding or encoding a JSON-RPC 2.0 message.

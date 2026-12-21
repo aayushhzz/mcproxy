@@ -119,6 +119,7 @@ async fn inbound_token_never_forwarded() {
             id: "remote".into(),
             transport: BackendTransport::Http(HttpTransportConfig {
                 url: format!("http://{backend_addr}/mcp"),
+                tls_pin_sha256: None,
             }),
             credentials: BackendCredentials::None,
             trust: TrustLevel::Trusted,
@@ -133,6 +134,7 @@ async fn inbound_token_never_forwarded() {
         agents: vec![AgentConfig {
             id: "research-bot".into(),
             limits: None,
+            autonomy: Default::default(),
         }],
         rules: vec![RuleConfig {
             id: "allow-remote".into(),

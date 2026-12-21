@@ -41,6 +41,8 @@ async fn approval_blocks_until_decided() {
                     args: json!({ "url": "https://example.com" }),
                     reasons: vec!["writes-need-human".into()],
                     taint_matches: 0,
+                    taint_labels: vec![],
+                    why_flagged: String::new(),
                 },
                 Some(prog_tx),
             )
@@ -98,6 +100,8 @@ async fn approval_timeout_denies() {
                 args: json!({ "path": "/data/out.txt" }),
                 reasons: vec!["writes-need-human".into()],
                 taint_matches: 0,
+                taint_labels: vec![],
+                why_flagged: String::new(),
             },
             None,
         )

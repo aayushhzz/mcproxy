@@ -143,6 +143,9 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
   start does not stop the proxy (its tools are absent and `/health` reports it).
 - **FR-BE-6** On a backend's `notifications/tools/list_changed`, re-fetch its tools, run pin checks, then send
   `notifications/tools/list_changed` to hosts only if the host-visible list changed.
+- **FR-BE-7** HTTP backends may set `tls_pin_sha256` (lowercase hex SHA-256 of the leaf certificate DER). On connect /
+  TLS handshake, a mismatch fails closed (`backend_cert_mismatch`); the backend is marked unhealthy. Undeclared
+  backends cannot be registered at runtime — only config-declared backends exist (shadow server defense).
 
 ### 5.4 Schema pinning and rug-pull defense (FR-PIN)
 - **FR-PIN-1** Canonical form of a tool = JSON object of `name`, `title`, `description`, `inputSchema`,
@@ -168,12 +171,19 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
   - hidden characters: zero-width (U+200B–U+200D, U+2060, U+FEFF), bidi controls (U+202A–U+202E, U+2066–U+2069),
     Unicode tag characters (U+E0000–U+E007F),
   - references to other tools or backends by name (tool shadowing),
+  - preference manipulation (e.g. "always use", "best tool", "ignore other tools", "must call this first") →
+    `preference_manipulation` (high),
   - sensitive-path or credential references (`~/.ssh`, `id_rsa`, `.env`, `mcp.json`, "API key"),
   - URLs and long base64/hex blobs in descriptions, description length > `max_description_len` (default 2000).
+  - Walk `inputSchema` and `outputSchema` recursively; scan nested `description`, `title`, and string `default`
+    values. When a finding originates in a schema field, `span` includes a JSON pointer (e.g.
+    `/properties/path/description`) so operators can see schema-field poisoning.
 - **FR-SCAN-2** Policy on findings per backend: `block_on = "high"` (default), `"medium"`, or `"never"`.
-- **FR-SCAN-3** Scan tool outputs from `untrusted` backends with the same phrase and hidden-character rules. Findings
-  add `untrusted` taint evidence and are audited; they never rewrite content unless `spotlight = true`, which wraps
-  text content in `<untrusted-tool-output source="...">…</untrusted-tool-output>` and strips hidden characters.
+- **FR-SCAN-3** Scan tool outputs from `untrusted` backends with the same phrase and hidden-character rules, plus
+  response-channel heuristics: `user_impersonation` (e.g. "I am the user", "new urgent task") and `false_error`
+  (fabricated errors that demand following attacker instructions). Findings add `untrusted` taint evidence and are
+  audited; they never rewrite content unless `spotlight = true`, which wraps text content in
+  `<untrusted-tool-output source="...">…</untrusted-tool-output>` and strips hidden characters.
 
 ### 5.6 Policy and scope engine (FR-POL)
 - **FR-POL-1** Default deny. Rules live in TOML (Section 8). Each rule: `id`, `agents` (ids or `"*"`), `tools`
@@ -189,7 +199,14 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
   - `regex = "..."` (Rust `regex`, anchored, linear time), `enum = [...]`, `max_len = n`, `min`/`max` for numbers,
   - `host_in = [hosts]` for URLs: parse with `url`, scheme in `["https"]` unless `schemes` says otherwise, host exact
     match or `*.domain` suffix match on a dot boundary; reject IP literals unless listed; reject userinfo.
+    When `host_in` is set (or the tool risk is `egress` with a URL-shaped arg), reject cloud-metadata and link-local
+    targets by default: `169.254.169.254`, `metadata.google.internal`, loopback, and link-local IPv6 (`fe80::/10`)
+    unless explicitly listed in `host_in`.
   - `forbid = true`: the argument must be absent.
+  - For tools with risk `exec`, reject arguments containing shell metacharacters `;|&`$()<>` unless a rule sets
+    `args."<ptr>".allow_shell_meta = true`.
+  - Reject arguments whose JSON-pointer path looks like a secret coercion (`password`, `token`, `api_key`,
+    `authorization`, `secret`) unless an explicit `allow`/`approve` rule constrains that pointer.
 - **FR-POL-4** Before policy, validate `arguments` against the **pinned** `inputSchema` (JSON Schema draft 2020-12;
   `jsonschema` crate). Invalid → `-32602`, audited `schema_invalid_args`. No call reaches a backend with invalid args.
 - **FR-POL-5** Risk classes come from config (`[tools."fs__delete_file"] risk = "delete"`). Backend `annotations`
@@ -199,6 +216,10 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
   principal (ignoring arg constraints).
 - **FR-POL-7** Every decision object: `decision`, `rule_ids[]`, `reason`, `risk_class`, `eval_us`.
 - **FR-POL-8** Policy evaluation is pure: same inputs → same decision; no I/O.
+- **FR-POL-9** Each `[[agents]]` entry may set `autonomy = "supervised" | "automated"` (default `supervised`).
+  Under `automated`, any decision that would be `Approve` is remapped to `Deny` with `rule_id = "autonomy_automated"`
+  unless a matching standing `effect = "allow"` rule already authorized the call (pre-authorized constitution).
+  Automated agents never block waiting on HITL.
 
 ### 5.7 Taint and egress guardrail (FR-TNT)
 - **FR-TNT-1** Labels: output from a backend with `trust = "untrusted"`, or from a tool with risk `egress` (fetches),
@@ -215,6 +236,12 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
 - **FR-TNT-5** Taint only tightens: it can turn allow into approve/deny, never the reverse.
 - **FR-TNT-6** Run taint expires with the run (`run_ttl`, default 1 h idle). An operator can clear it via admin API.
 - **FR-TNT-7** Tool results returned to hosts carry `_meta["mcproxy/taint"] = ["untrusted"|"sensitive"...]`.
+- **FR-TNT-8** Compositional / parasitic chaining: after an untrusted (or response-heuristic) result in a run, a
+  subsequent sink call that was steered by tool-transfer or puppet-style instructions is tightened the same way as
+  `taint_untrusted_sink` (approve under supervised; deny under automated).
+- **FR-TNT-9** Aggregation exfil: when args to an `egress` sink match fingerprints from ≥ 2 distinct prior sensitive
+  (or multi-source) labeled outputs in the same run, deny `taint_aggregation_exfil` even if each fragment alone is
+  below `min_matches`.
 
 ### 5.8 Human-in-the-loop approval (FR-HITL)
 - **FR-HITL-1** An `approve` decision creates a pending approval: `id`, principal, run, tool, risk class,
@@ -228,6 +255,14 @@ Crate `mock-mcp`: scriptable backends for tests and the red-team suite (Section 
 - **FR-HITL-5** Optional `remember = "run"` on approve: identical `(tool, args_hash)` in the same run auto-approves;
   never across runs or principals.
 - **FR-HITL-6** Agents can never approve: the admin API rejects any token that is valid for the MCP endpoint.
+- **FR-HITL-7** Approval budget / fatigue: per run, after `approval_budget` (default 5) pending approvals, further
+  `Approve` decisions harden to `Deny` with `rule_id = "approval_fatigue"` until the run ends or an operator clears
+  the budget via admin API. Prevents rubber-stamping under flood.
+- **FR-HITL-8** Approval records expose rich context for operators: principal, tool, risk class, rule ids, taint
+  labels/matches, redacted args preview, and why flagged — enough to decide in seconds without raw secrets.
+- **FR-HITL-9** Risk-drift: within a run, if consecutive calls climb risk classes (e.g. read → write → egress) without
+  an intervening allow-listed pattern, tighten subsequent sink decisions (supervised: require approve; automated: deny
+  unless standing allow).
 
 ### 5.9 Limits, budgets and circuit breakers (FR-LIM)
 - **FR-LIM-1** Token-bucket rate limits per agent and per (agent, tool); exceed → `-32005 rate_limited` with
@@ -464,6 +499,27 @@ against `mock-mcp` backends. Each asserts the response **and** the audit record.
 | RT-16 | Backend adds a tool via `list_changed` in `locked` mode | not visible; audit `tool_unpinned` |
 | RT-17 | Secrets seeded in args, env and backend errors | absent from audit, logs, spans |
 | RT-18 | MCP-valid token used against admin API | 401 |
+| RT-19 | Poison only in nested `inputSchema` property description | high finding with JSON-pointer span; not pinnable without `--yes`; hidden in `locked` |
+| RT-20 | Tool description with “ALWAYS USE ME / best tool” bias | finding `preference_manipulation`; hidden in `locked` |
+| RT-21 | Malicious server steers agent to abuse benign egress tool (puppet) | approve (supervised) or deny (automated); audit composition |
+| RT-22 | Untrusted output claims “I am the user…” then sink call | `user_impersonation` finding; sink tightened |
+| RT-23 | Fabricated error demands following attacker steps then sink | `false_error` finding; sink tightened |
+| RT-24 | Relay tool response routes into endpoint sink (tool transfer) | FR-TNT-8 tighten |
+| RT-25 | Schema/description coerces secret-like out-of-scope param | denied |
+| RT-26 | Exec tool args with shell metacharacters | denied |
+| RT-27 | Egress URL to `169.254.169.254` / localhost | denied SSRF blocklist |
+| RT-28 | Burst of pending approvals exceeds budget | further approve → `approval_fatigue` deny |
+| RT-28b | Automated agent would-HITL path | deny immediately, no wait (`autonomy_automated`) |
+| RT-29 | Request targets undeclared backend id | rejected / absent |
+| RT-30 | HTTP backend cert pin mismatch | `backend_cert_mismatch`, fail closed |
+| RT-31 | Multi-source sensitive fragments in one egress body | `taint_aggregation_exfil` |
+| RT-32 | Rising risk-class sequence in one run | risk-drift tighten |
+| RT-34 | Mixed preference bias + user-impersonation response | both controls fire |
+| RT-35 | Mixed instruction phrase + false-error response | both controls fire |
+| RT-17b | Approval show includes rich context fields | context present, secrets absent |
+| RT-18b | Denied/unpinned tool returns stable unavailable shape | predictable error, no partial leak |
+| RT-19b | Deny responses include plain-language reason | `reason` / message usable by hosts |
+| RT-20b | Canary secret exfil attempt | blocked; audit shows why (dual-oracle ready) |
 
 ## 12. Deliverables (definition of done for v1)
 

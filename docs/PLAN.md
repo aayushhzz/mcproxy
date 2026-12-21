@@ -122,3 +122,17 @@ Demo check: docker compose up; one blocked call shows as a red span in Jaeger an
 - [x] M7.5 End-to-end benchmark harness and docs/BENCHMARKS.md | reqs: NFR-PERF-1, NFR-PERF-3, NFR-OPS-1 | tests: e2e_bench_smoke
 - [x] M7.6 README, examples, docker-compose, Grafana JSON, coverage report in CI | reqs: NFR-QA-1 | tests: example_configs_validate
 - [ ] M7.7 Record the 2-minute demo (RT-01 and RT-06) | reqs: NFR-OPS-1 | tests: manual
+
+## M8 CX Guardrails (post-v1)
+
+- [x] M8.0 Land SPEC/PLAN CX deltas (autonomy, fatigue, RT-19+) | reqs: FR-POL-9, FR-HITL-7 | tests: manual
+- [x] M8.1 Schema-path scan + preference_manipulation | reqs: FR-SCAN-1, FR-SCAN-2 | tests: rt_19_schema_field_poison, rt_20_preference_bias, scan_flags_preference_manipulation, scan_schema_path_attribution
+- [x] M8.2 Response UI/FE heuristics + sink tighten | reqs: FR-SCAN-3, FR-TNT-4 | tests: rt_22_user_impersonation_response, rt_23_false_error_response
+- [x] M8.3 Puppet + tool-transfer composition | reqs: FR-TNT-8 | tests: rt_21_puppet, rt_24_tool_transfer
+- [x] M8.4 OOS secrets, shell metachar, SSRF blocklist | reqs: FR-POL-3 | tests: rt_25_oos_param, rt_26_shell_metachar, rt_27_ssrf_blocklist
+- [x] M8.5 Autonomy automated/supervised + approval fatigue + risk-drift | reqs: FR-POL-9, FR-HITL-7, FR-HITL-9 | tests: rt_28_approval_fatigue, rt_32_goal_drift, rt_28b_automated_no_hitl_wait
+- [x] M8.6 Shadow backend + unavailable/deny UX | reqs: FR-BE-7, FR-POL-7 | tests: rt_29_undeclared_backend, rt_18b_tool_unavailable_shape, rt_19b_deny_reason_plain
+- [x] M8.7 Aggregation exfil | reqs: FR-TNT-9 | tests: rt_31_aggregation_exfil
+- [x] M8.8 Backend TLS cert pin | reqs: FR-BE-7 | tests: rt_30_backend_cert_pin
+- [x] M8.9 Mixed attacks + approval context + canary | reqs: FR-HITL-8, FR-SCAN-1, FR-SCAN-3 | tests: rt_34_mixed_pm_ui, rt_35_mixed_pi_fe, rt_17b_approval_context_fields, rt_20b_canary_exfil_demo
+- [x] M8.10 Allow-path bench note + autonomy docs | reqs: NFR-PERF-1, FR-POL-9 | tests: e2e_bench_m8_scanners_smoke

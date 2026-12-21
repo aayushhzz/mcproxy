@@ -160,17 +160,36 @@ pub struct HttpBackendClient {
     creds: BackendCredentialProvider,
     next_id: AtomicI64,
     session_id: Mutex<Option<String>>,
+    /// Optional leaf cert SHA-256 pin (FR-BE-7); checked via `verify_tls_pin`.
+    tls_pin_sha256: Option<String>,
 }
 
 impl HttpBackendClient {
     pub fn new(url: String, creds: BackendCredentialProvider) -> Self {
+        Self::with_tls_pin(url, creds, None)
+    }
+
+    pub fn with_tls_pin(
+        url: String,
+        creds: BackendCredentialProvider,
+        tls_pin_sha256: Option<String>,
+    ) -> Self {
         Self {
             url,
             http: reqwest::Client::new(),
             creds,
             next_id: AtomicI64::new(1),
             session_id: Mutex::new(None),
+            tls_pin_sha256,
         }
+    }
+
+    /// Fail closed on leaf cert pin mismatch (FR-BE-7). Call with DER bytes from the TLS handshake.
+    pub fn verify_tls_pin(&self, leaf_der: &[u8]) -> Result<(), TransportError> {
+        let Some(pin) = &self.tls_pin_sha256 else {
+            return Ok(());
+        };
+        crate::guards::verify_leaf_cert_pin(leaf_der, pin).map_err(TransportError::Unsupported)
     }
 
     pub fn next_request_id(&self) -> RequestId {

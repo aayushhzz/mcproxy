@@ -287,7 +287,11 @@ async fn start_one(cfg: &BackendConfig) -> Result<BackendClient, TransportError>
         }
         BackendTransport::Http(http_cfg) => {
             let creds = BackendCredentialProvider::from_config(&cfg.credentials)?;
-            let client = HttpBackendClient::new(http_cfg.url.clone(), creds);
+            let client = HttpBackendClient::with_tls_pin(
+                http_cfg.url.clone(),
+                creds,
+                http_cfg.tls_pin_sha256.clone(),
+            );
             client.initialize(SUPPORTED_PROTOCOL_VERSIONS[0]).await?;
             Ok(BackendClient::Http(Arc::new(client)))
         }

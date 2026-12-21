@@ -186,6 +186,7 @@ async fn traceparent_propagated() {
             id: "tr".into(),
             transport: BackendTransport::Http(HttpTransportConfig {
                 url: format!("http://{be_addr}/mcp"),
+                tls_pin_sha256: None,
             }),
             credentials: BackendCredentials::None,
             trust: TrustLevel::Trusted,

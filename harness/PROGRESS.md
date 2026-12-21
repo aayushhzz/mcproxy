@@ -45,11 +45,14 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M7.4 Implemented Red-team suite part 3 in `crates/mcproxy/tests/redteam.rs` (`rt_10_runaway_loop`, `rt_11_slow_failing_backend`, `rt_12_oversized_result`, `rt_15_audit_tamper`) — all 18 red-team scenarios RT-01..RT-18 green; checks.sh green.
 - M7.5 Added end-to-end localhost benchmark smoke test (`crates/mcproxy/tests/e2e_bench.rs`: `e2e_bench_smoke`) and `docs/BENCHMARKS.md`; checks.sh green.
 - M7.6 Added `README.md`, `examples/stdio-demo.toml`, `examples/docker-compose.yml`, `examples/grafana-dashboard.json`, non-blocking `cargo llvm-cov` CI job in `.github/workflows/ci.yml`, and `example_configs_validate`; checks.sh green.
+- M8.1 Schema-path attribution + `preference_manipulation`; `rt_19`/`rt_20` + scan unit tests; checks.sh green.
+- M8.2–M8.10 CX guardrails: response heuristics (`rt_22`/`rt_23`), puppet/tool-transfer (`rt_21`/`rt_24`), oos/shell/SSRF (`rt_25`–`rt_27`), autonomy/fatigue/risk-drift (`rt_28`/`rt_28b`/`rt_32`), shadow/unavailable/deny UX (`rt_29`/`rt_18b`/`rt_19b`), aggregation (`rt_31`), TLS pin (`rt_30`), mixed+approval context+canary (`rt_34`/`rt_35`/`rt_17b`/`rt_20b`), `docs/notes/autonomy.md` + `e2e_bench_m8_scanners_smoke`; red-team 39/39; checks.sh green.
 
 ## current
-- M0.1 complete. Only manual unit M7.7 (record 2-minute demo) remains for a human.
+- M8 CX Guardrails complete (M8.0–M8.10 ticked; checks.sh green). M7.7 remains human demo recording.
 
 ## decisions
+- 2026-12-21: User approved CX Guardrails Build (M8) plan — authorize SPEC edits for FR-SCAN/FR-POL/FR-HITL/FR-TNT/FR-BE extensions + RT-19.. and PLAN M8 units. Autonomy: supervised keeps HITL; automated remaps Approve→Deny unless standing allow. No LLM on allow path.
 - M0.1: Both SPEC protocol versions are published. Session header spelling differs in docs (`Mcp-Session-Id` vs `MCP-Session-Id`); HTTP case-insensitivity means no SPEC change. Origin→403 and optional `mcp.protocol.version` span attr noted as informational hardening/enrichment only — not proposed as SPEC edits for v1.
 - M0.1: Manual unit deliverable is `docs/notes/protocol.md`; verification also recorded here per FR-PROTO-1. Ticked after source verification (gate allows `tests: manual` without `fn` presence).
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).

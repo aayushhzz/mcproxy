@@ -93,6 +93,9 @@ impl BoundedFingerprintLru {
 struct RunTaintState {
     labels: BTreeSet<TaintLabel>,
     fingerprints: BoundedFingerprintLru,
+    /// Fingerprint → sensitive source id (FR-TNT-9 multi-source aggregation).
+    sensitive_sources: HashMap<u64, u32>,
+    next_sensitive_source: u32,
     last_active: Instant,
 }
 
@@ -101,6 +104,10 @@ struct RunTaintState {
 pub struct TaintMatchReport {
     pub run_labels: Vec<TaintLabel>,
     pub matched_by_label: BTreeMap<TaintLabel, usize>,
+    /// Distinct sensitive-labeled fingerprint sources matched in args (FR-TNT-9 aggregation).
+    pub distinct_sensitive_sources: usize,
+    /// Set when response/UI steer or parasitic composition elevates scrutiny (FR-TNT-8).
+    pub compositional_steer: bool,
 }
 
 impl TaintMatchReport {
@@ -118,6 +125,12 @@ impl TaintMatchReport {
 
     pub fn total_matches(&self) -> usize {
         self.matched_by_label.values().sum()
+    }
+
+    /// Mark that response heuristics / parasitic chain require sink approval.
+    pub fn with_compositional_steer(mut self) -> Self {
+        self.compositional_steer = true;
+        self
     }
 }
 
@@ -196,21 +209,35 @@ impl TaintTracker {
             .or_insert_with(|| RunTaintState {
                 labels: BTreeSet::new(),
                 fingerprints: BoundedFingerprintLru::new(self.max_fingerprints_per_run),
+                sensitive_sources: HashMap::new(),
+                next_sensitive_source: 0,
                 last_active: now,
             });
         if now.duration_since(entry.last_active) >= self.run_ttl {
             entry.labels.clear();
             entry.fingerprints.clear();
+            entry.sensitive_sources.clear();
+            entry.next_sensitive_source = 0;
         }
         entry.last_active = now;
         for &l in &added {
             entry.labels.insert(l);
         }
 
+        let sensitive_source_id = if added.contains(&TaintLabel::Sensitive) {
+            entry.next_sensitive_source = entry.next_sensitive_source.saturating_add(1);
+            Some(entry.next_sensitive_source)
+        } else {
+            None
+        };
+
         for text in texts {
             for fp in extract_fingerprints(&text, FINGERPRINT_STRIDE) {
                 for &l in &added {
                     entry.fingerprints.insert(fp, l);
+                }
+                if let Some(sid) = sensitive_source_id {
+                    entry.sensitive_sources.insert(fp, sid);
                 }
             }
         }
@@ -267,17 +294,23 @@ impl TaintTracker {
 
         // Count distinct stored fingerprints matched in any argument string (stride = 1 for offset invariance).
         let mut seen_per_label: BTreeMap<TaintLabel, HashSet<u64>> = BTreeMap::new();
+        let mut matched_sensitive_sources: HashSet<u32> = HashSet::new();
         for s in arg_strings {
             for fp in extract_fingerprints(&s, 1) {
                 if let Some(labels) = entry.fingerprints.get_labels(fp) {
                     for &l in labels {
                         seen_per_label.entry(l).or_default().insert(fp);
                     }
+                    if labels.contains(&TaintLabel::Sensitive)
+                        && let Some(&sid) = entry.sensitive_sources.get(&fp)
+                    {
+                        matched_sensitive_sources.insert(sid);
+                    }
                 }
             }
         }
 
-        let matched_by_label = seen_per_label
+        let matched_by_label: BTreeMap<TaintLabel, usize> = seen_per_label
             .into_iter()
             .map(|(l, set)| (l, set.len()))
             .collect();
@@ -285,6 +318,8 @@ impl TaintTracker {
         TaintMatchReport {
             run_labels,
             matched_by_label,
+            distinct_sensitive_sources: matched_sensitive_sources.len(),
+            compositional_steer: false,
         }
     }
 
@@ -436,6 +471,38 @@ pub fn apply_taint_policy(
             DecisionKind::Approve,
             "taint_untrusted_sink",
             format!("untrusted run invoking {risk_class:?} sink requires approval"),
+        );
+    }
+
+    // 2b. Response-heuristic / parasitic composition: same tighten as untrusted sink (FR-TNT-8).
+    if report.compositional_steer
+        && matches!(
+            risk_class,
+            RiskClass::Egress
+                | RiskClass::Delete
+                | RiskClass::Exec
+                | RiskClass::Financial
+                | RiskClass::Write
+        )
+    {
+        tighten_decision(
+            &mut base,
+            DecisionKind::Approve,
+            "taint_composition",
+            "parasitic/tool-transfer or response-steer requires approval".into(),
+        );
+    }
+
+    // 2c. Aggregation exfil across multiple sensitive sources (FR-TNT-9).
+    if risk_class == RiskClass::Egress && report.distinct_sensitive_sources >= 2 {
+        tighten_decision(
+            &mut base,
+            DecisionKind::Deny,
+            "taint_aggregation_exfil",
+            format!(
+                "egress args match {} distinct sensitive sources",
+                report.distinct_sensitive_sources
+            ),
         );
     }
 
