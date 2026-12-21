@@ -46,7 +46,7 @@ That is a stdio-only proxy with policy, pinning, taint and approvals — the cor
 
 ## M0 Foundations
 
-- [ ] M0.1 Verify protocol facts against official docs (MCP versions, Streamable HTTP headers, auth spec, RFC 8707/9728, OTel MCP semconv) into docs/notes/protocol.md | reqs: FR-PROTO-1 | tests: manual
+- [x] M0.1 Verify protocol facts against official docs (MCP versions, Streamable HTTP headers, auth spec, RFC 8707/9728, OTel MCP semconv) into docs/notes/protocol.md | reqs: FR-PROTO-1 | tests: manual
 - [x] M0.2 Workspace hygiene: forbid unsafe, cargo-deny config, CI workflow running harness/checks.sh | reqs: NFR-SEC-2, NFR-SEC-4 | tests: crate_forbids_unsafe
 - [x] M0.3 Config model, strict TOML parsing, check-config command | reqs: FR-CFG-1, FR-CFG-2 | tests: config_example_parses, config_unknown_key_rejected, config_secret_literal_rejected
 - [x] M0.4 JSON-RPC 2.0 codec and error codes | reqs: FR-PROTO-4 | tests: jsonrpc_roundtrip_request, jsonrpc_rejects_invalid_version, jsonrpc_error_codes_match_spec
