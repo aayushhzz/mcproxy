@@ -28,6 +28,9 @@ impl ConfigError {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Built-in secure profile; expands into `[[rules]]` before user rules when set.
+    #[serde(default)]
+    pub profile: Option<SecurityProfile>,
     #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
@@ -240,6 +243,14 @@ pub enum ScanBlockOn {
 #[serde(deny_unknown_fields)]
 pub struct ToolConfig {
     pub risk: RiskClass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityProfile {
+    Minimal,
+    Standard,
+    Strict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -479,6 +490,11 @@ pub struct TelemetryConfig {
 #[serde(deny_unknown_fields)]
 pub struct OtlpConfig {
     pub endpoint: String,
+}
+
+/// Return a copy of `cfg` with profile-built-in `[[rules]]` prepended (no-op when `profile` is unset).
+pub fn expand_profile_config(cfg: &Config) -> Config {
+    crate::profile::expand_profile_config(cfg)
 }
 
 /// Load and validate a configuration file from disk.

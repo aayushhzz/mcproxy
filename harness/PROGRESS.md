@@ -45,14 +45,21 @@ One line per entry. Update after every unit. Write here before acting on any dec
 - M7.4 Implemented Red-team suite part 3 in `crates/mcproxy/tests/redteam.rs` (`rt_10_runaway_loop`, `rt_11_slow_failing_backend`, `rt_12_oversized_result`, `rt_15_audit_tamper`) — all 18 red-team scenarios RT-01..RT-18 green; checks.sh green.
 - M7.5 Added end-to-end localhost benchmark smoke test (`crates/mcproxy/tests/e2e_bench.rs`: `e2e_bench_smoke`) and `docs/BENCHMARKS.md`; checks.sh green.
 - M7.6 Added `README.md`, `examples/stdio-demo.toml`, `examples/docker-compose.yml`, `examples/grafana-dashboard.json`, non-blocking `cargo llvm-cov` CI job in `.github/workflows/ci.yml`, and `example_configs_validate`; checks.sh green.
-- M8.1 Schema-path attribution + `preference_manipulation`; `rt_19`/`rt_20` + scan unit tests; checks.sh green.
-- M8.2–M8.10 CX guardrails: response heuristics (`rt_22`/`rt_23`), puppet/tool-transfer (`rt_21`/`rt_24`), oos/shell/SSRF (`rt_25`–`rt_27`), autonomy/fatigue/risk-drift (`rt_28`/`rt_28b`/`rt_32`), shadow/unavailable/deny UX (`rt_29`/`rt_18b`/`rt_19b`), aggregation (`rt_31`), TLS pin (`rt_30`), mixed+approval context+canary (`rt_34`/`rt_35`/`rt_17b`/`rt_20b`), `docs/notes/autonomy.md` + `e2e_bench_m8_scanners_smoke`; red-team 39/39; checks.sh green.
+- M8 (docs): competitive analysis in `docs/notes/competitive.md`; SPEC landed FR-CFG-5, FR-WRAP-1..3, NFR-OPS-2, `profile` in §8; PLAN M8.1–M8.4 added.
+- M8.1 Security profiles `minimal|standard|strict` + risk inference + path traversal guard; tests `profile_standard_*` green.
+- M8.2 `mcproxy protect` single-backend wrap; test `protect_wraps_stdio_backend_and_allows_read` green.
+- M8.3 `mcproxy init` per-server client rewrite (`stdio --config ~/.mcproxy/profiles/<id>.toml`); test `init_imports_stdio_server_and_rewrites_client` green.
+- M8.4 Release workflow (linux amd64/arm64 + macos) + `examples/install.sh` (`aayushhzz/mcproxy`); tests `install_script_points_at_github_releases`, `release_workflow_lists_linux_arm64` green; checks.sh green.
+- M9 CX: schema-path + preference_manipulation; response heuristics; puppet/tool-transfer; oos/shell/SSRF; autonomy/fatigue/risk-drift; shadow/unavailable/deny UX; aggregation; TLS pin; mixed+canary; `docs/notes/autonomy.md`; red-team 39/39. PLAN lists CX as M9.* after merge with wrap M8.*.
 
 ## current
-- M8 CX Guardrails complete (M8.0–M8.10 ticked; checks.sh green). M7.7 remains human demo recording.
+- Merging CX guardrails onto init/protect UX for ship + Cursor UX attack pass. M7.7 remains human demo.
 
 ## decisions
-- 2026-12-21: User approved CX Guardrails Build (M8) plan — authorize SPEC edits for FR-SCAN/FR-POL/FR-HITL/FR-TNT/FR-BE extensions + RT-19.. and PLAN M8 units. Autonomy: supervised keeps HITL; automated remaps Approve→Deny unless standing allow. No LLM on allow path.
+- 2026-12-21: User approved CX Guardrails + merge approach 1 (init/protect + CX). PLAN: wrap stays M8.1–M8.4; CX renumbered M9.0–M9.10. Autonomy: supervised keeps HITL; automated remaps Approve→Deny unless standing allow. No LLM on allow path.
+- M8 SPEC amendments landed by coordinator authorization (2026-12-21): FR-CFG-5, FR-WRAP-1..3, NFR-OPS-2, module rows, §8 `profile`.
+- M8 init rewrite: each client server **name is preserved** and pointed at `mcproxy stdio --config ~/.mcproxy/profiles/<backend_id>.toml` (plus per-backend lockfile). Merged `~/.mcproxy/config.toml` still written for multi-backend `stdio`/`serve`. Discover paths include user + project Cursor/Claude/Gemini/VS Code configs.
+- Policy: profile built-in `profile:path-traversal-deny` plus evaluator check `args_path_has_traversal`; deny-rules with non-matching arg constraints no longer set `closest_failure`; optional arg pointers skip constraints instead of failing.
 - M0.1: Both SPEC protocol versions are published. Session header spelling differs in docs (`Mcp-Session-Id` vs `MCP-Session-Id`); HTTP case-insensitivity means no SPEC change. Origin→403 and optional `mcp.protocol.version` span attr noted as informational hardening/enrichment only — not proposed as SPEC edits for v1.
 - M0.1: Manual unit deliverable is `docs/notes/protocol.md`; verification also recorded here per FR-PROTO-1. Ticked after source verification (gate allows `tests: manual` without `fn` presence).
 - M0.2: crate_forbids_unsafe reads src/lib.rs and src/main.rs and asserts the attribute precedes any item (source check; compiler enforces the forbid itself).
@@ -69,4 +76,4 @@ One line per entry. Update after every unit. Write here before acting on any dec
 -
 
 ## last_commit
-- unit M0.1: verify MCP/OAuth/OTel protocol facts into docs/notes/protocol.md
+- merge: CX guardrails onto init/protect UX (M8 wrap + M9 CX)

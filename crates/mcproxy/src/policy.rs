@@ -11,7 +11,9 @@ use serde_json::Value;
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::config::{ArgConstraintConfig, Config, Effect, RiskClass, RuleWhenConfig};
+use crate::config::{
+    ArgConstraintConfig, Config, Effect, RiskClass, RuleWhenConfig, SecurityProfile,
+};
 
 /// Policy decision outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -96,19 +98,21 @@ struct CompiledRule {
 pub struct PolicyEngine {
     rules: Vec<CompiledRule>,
     tool_risks: BTreeMap<String, RiskClass>,
+    profile: Option<SecurityProfile>,
 }
 
 impl PolicyEngine {
     /// Compile a `PolicyEngine` from a validated `Config`.
     pub fn from_config(cfg: &Config) -> Result<Self, PolicyCompileError> {
-        let tool_risks = cfg
+        let expanded = crate::profile::expand_profile_config(cfg);
+        let tool_risks = expanded
             .tools
             .iter()
             .map(|(name, t)| (name.clone(), t.risk))
             .collect();
 
-        let mut rules = Vec::with_capacity(cfg.rules.len());
-        for rule in &cfg.rules {
+        let mut rules = Vec::with_capacity(expanded.rules.len());
+        for rule in &expanded.rules {
             let mut compiled_args = Vec::with_capacity(rule.args.len());
             for (ptr, c) in &rule.args {
                 compiled_args.push(compile_constraint(&rule.id, ptr, c)?);
@@ -123,7 +127,11 @@ impl PolicyEngine {
             });
         }
 
-        Ok(Self { rules, tool_risks })
+        Ok(Self {
+            rules,
+            tool_risks,
+            profile: cfg.profile,
+        })
     }
 
     /// Pure policy evaluation (FR-POL-1, FR-POL-2, FR-POL-3, FR-POL-7, FR-POL-8).
@@ -140,7 +148,7 @@ impl PolicyEngine {
             .tool_risks
             .get(tool_name)
             .copied()
-            .unwrap_or(RiskClass::Exec);
+            .unwrap_or_else(|| crate::profile::infer_risk_class(tool_name, None));
 
         // Secret-like argument keys are denied unless a matching rule constrains that pointer.
         let secret_keys = crate::guards::secret_coercion_keys(args);
@@ -237,8 +245,8 @@ impl PolicyEngine {
                 continue;
             }
 
-            if let Err(reason) = check_rule_args(&rule.args, args) {
-                if closest_failure.is_none() {
+            if let Err(reason) = check_rule_args(&rule.args, args, rule.effect) {
+                if !matches!(rule.effect, Effect::Deny) && closest_failure.is_none() {
                     closest_failure = Some(format!("rule '{}' failed: {reason}", rule.id));
                 }
                 continue;
@@ -260,8 +268,22 @@ impl PolicyEngine {
         } else if !allow_ids.is_empty() {
             let reason = format!("allowed by rule(s): {}", allow_ids.join(", "));
             (DecisionKind::Allow, allow_ids, reason)
+        } else if self.profile.is_some() && crate::profile::args_path_has_traversal(args) {
+            (
+                DecisionKind::Deny,
+                vec!["profile:path-traversal-deny".to_string()],
+                "path traversal rejected by profile".to_string(),
+            )
+        } else if closest_failure.is_some() {
+            let reason = closest_failure.unwrap_or_else(|| "constraint failed".to_string());
+            (DecisionKind::Deny, vec!["default_deny".to_string()], reason)
+        } else if let Some(profile) = self.profile
+            && let Some((kind, rule_id, reason)) =
+                crate::profile::profile_default_decision(profile, risk_class)
+        {
+            (kind, vec![rule_id.to_string()], reason)
         } else {
-            let reason = closest_failure.unwrap_or_else(|| "no matching policy rule".to_string());
+            let reason = "no matching policy rule".to_string();
             (DecisionKind::Deny, vec!["default_deny".to_string()], reason)
         };
 
@@ -415,7 +437,23 @@ fn compile_constraint(
     })
 }
 
-fn check_rule_args(constraints: &[CompiledArgConstraint], args: &Value) -> Result<(), String> {
+fn check_rule_args(
+    constraints: &[CompiledArgConstraint],
+    args: &Value,
+    effect: Effect,
+) -> Result<(), String> {
+    let requires_applicable_constraint = constraints.iter().any(|c| {
+        c.forbid
+            || c.path_within.is_some()
+            || c.host_in.is_some()
+            || c.regex.is_some()
+            || c.enum_values.is_some()
+            || c.max_len.is_some()
+            || c.min.is_some()
+            || c.max.is_some()
+    });
+    let mut evaluated_constraint = false;
+
     for c in constraints {
         let val = args.pointer(&c.pointer);
         if c.forbid {
@@ -438,8 +476,10 @@ fn check_rule_args(constraints: &[CompiledArgConstraint], args: &Value) -> Resul
         }
 
         let Some(v) = val else {
-            return Err(format!("{} is missing", c.pointer));
+            // Optional arguments: absence means this constraint does not apply.
+            continue;
         };
+        evaluated_constraint = true;
 
         if let Some(prefixes) = &c.path_within {
             let Some(s) = v.as_str() else {
@@ -496,6 +536,13 @@ fn check_rule_args(constraints: &[CompiledArgConstraint], args: &Value) -> Resul
                 return Err(format!("{} exceeds max {max}", c.pointer));
             }
         }
+    }
+
+    if requires_applicable_constraint && !evaluated_constraint {
+        return match effect {
+            Effect::Deny | Effect::Approve => Err("no applicable arg constraints".into()),
+            Effect::Allow => Ok(()),
+        };
     }
     Ok(())
 }

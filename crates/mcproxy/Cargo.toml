@@ -32,6 +32,7 @@ url = "2"
 
 [dev-dependencies]
 criterion = "0.5"
+tempfile = "3"
 
 [[bench]]
 name = "policy_eval"

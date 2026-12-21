@@ -1,6 +1,15 @@
 # mcproxy
 
-**mcproxy** is a Rust security and observability proxy for the Model Context Protocol (MCP). It sits between MCP hosts/agents (Claude Code, IDEs, agent frameworks) and one or more backend MCP servers, enforcing per-agent least privilege, tool metadata pinning, taint guardrails, human-in-the-loop approvals, load limits, OpenTelemetry tracing, and tamper-evident audit logging.
+**mcproxy** is a local MCP blue team: a single Rust binary that sits between AI agents and MCP tool servers so security is on by default—policy, pinning, taint, approvals, and tamper-evident audit without a cloud control plane.
+
+Use a hand-written TOML with `mcproxy stdio` / `mcproxy serve` ([60-Second Quickstart](#60-second-quickstart-claude-code-over-stdio)), or the zero-config commands `mcproxy protect` (wrap one backend) and `mcproxy init` (rewrite each client MCP server to a per-server protect config under `~/.mcproxy/profiles/`). See [Zero-config protect and init](#zero-config-protect-and-init).
+
+## vs local firewalls vs enterprise gateways
+
+- **Local MCP firewalls** (OpenMoat, LaunchSafe, Guardbee, Outpost, MCP Guardian, Microsoft AgentMesh) wrap stdio servers on your machine—similar lane to mcproxy. mcproxy differentiates on engine depth: default-deny argument constraints, canonical `mcproxy.lock` pins, run-level taint with HITL, hash-chained audit verify, and an in-repo red-team suite (RT-01..RT-18). Peers often lead on zero-config `wrap`/`init`; see [docs/notes/competitive.md](docs/notes/competitive.md).
+- **Enterprise MCP gateways** (Kong, Cloudflare MCP portals, Gravitee, TrueFoundry, Portkey) centralize auth, registry, and fleet observability for org-wide endpoints. Use them when every agent must hit a managed URL; use mcproxy on the laptop (or beside a server) when call payloads must stay local and policy must be deterministic and testable.
+
+**mcproxy** still enforces per-agent least privilege, tool metadata pinning, taint guardrails, human-in-the-loop approvals, load limits, OpenTelemetry tracing, and tamper-evident audit logging across one or more backend MCP servers.
 
 ## Why mcproxy?
 
@@ -28,6 +37,26 @@ cargo build --release -p mcproxy
 # 4. Register mcproxy with Claude Code
 claude mcp add mcproxy -- ./target/release/mcproxy stdio --config examples/stdio-demo.toml
 ```
+
+### Zero-config protect and init
+
+```bash
+# Wrap one stdio MCP server (writes ~/.mcproxy/config.toml, TOFU pins, profile=standard)
+mcproxy protect --profile standard -- \
+  npx -y @modelcontextprotocol/server-filesystem /path/to/docs
+
+# Or wrap a Streamable HTTP MCP URL
+mcproxy protect --profile standard --url https://example.internal/mcp
+
+# Import MCP servers from Cursor / Claude / Gemini / Codex / VS Code configs
+# (each server name is preserved and pointed at ~/.mcproxy/profiles/<id>.toml)
+mcproxy init --profile standard --dry-run
+mcproxy init --profile standard
+```
+
+Secure profiles: `minimal` (permissive allow + pins/scan), `standard` (default: allow reads, approve sinks, block `..` paths), `strict` (sinks denied unless you allowlist in `[[rules]]`). Set `profile = "standard"` in TOML or pass `--profile`.
+
+Install from GitHub Releases: [examples/install.sh](examples/install.sh) (`MCPROXY_REPO=aayushhzz/mcproxy`). Sample client layout after init: [examples/clients/cursor-mcp.sample.json](examples/clients/cursor-mcp.sample.json). Override data dir in tests with `MCPROXY_HOME`.
 
 ## Architecture
 

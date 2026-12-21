@@ -7,8 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand};
 use mcproxy::auth::mint_hs256_token;
 use mcproxy::backend::{BackendRegistry, namespace_tool};
+use mcproxy::config::SecurityProfile;
+use mcproxy::home;
 use mcproxy::pin::{Lockfile, canonical_tool_metadata, diff_tool_metadata, pin_hash};
 use mcproxy::policy::{EvalContext, PolicyEngine};
+use mcproxy::protect;
 use mcproxy::scan::{has_high_finding, scan_tool_metadata};
 use serde_json::{Value, json};
 use tokio::io::BufReader;
@@ -75,6 +78,41 @@ enum Command {
         #[command(subcommand)]
         action: AuditCommand,
     },
+    /// Wrap one MCP server (stdio command or HTTP URL) with secure defaults and run stdio front.
+    Protect {
+        #[arg(long, value_parser = parse_security_profile, default_value = "standard")]
+        profile: SecurityProfile,
+        /// Remote MCP server URL (Streamable HTTP backend).
+        #[arg(long, conflicts_with = "command")]
+        url: Option<String>,
+        /// TOML config path (default: ~/.mcproxy/config.toml or $MCPROXY_HOME/config.toml).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Lockfile path (default alongside config home).
+        #[arg(long)]
+        lockfile: Option<PathBuf>,
+        /// Command and arguments for the wrapped stdio MCP server (after `--`).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Import MCP settings from supported clients into ~/.mcproxy/config.toml and rewrite clients.
+    Init {
+        #[arg(long, value_parser = parse_security_profile, default_value = "standard")]
+        profile: SecurityProfile,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+}
+
+fn parse_security_profile(raw: &str) -> Result<SecurityProfile, String> {
+    match raw {
+        "minimal" => Ok(SecurityProfile::Minimal),
+        "standard" => Ok(SecurityProfile::Standard),
+        "strict" => Ok(SecurityProfile::Strict),
+        other => Err(format!(
+            "unknown profile '{other}' (expected minimal, standard, or strict)"
+        )),
+    }
 }
 
 #[derive(Subcommand)]
@@ -356,6 +394,120 @@ fn main() -> ExitCode {
                 }
             },
         },
+        Command::Protect {
+            profile,
+            url,
+            config,
+            lockfile,
+            command,
+        } => handle_protect(profile, url, config, lockfile, command),
+        Command::Init { profile, dry_run } => handle_init(profile, dry_run),
+    }
+}
+
+fn handle_protect(
+    profile: SecurityProfile,
+    url: Option<String>,
+    config_path: Option<PathBuf>,
+    lockfile_path: Option<PathBuf>,
+    command: Vec<String>,
+) -> ExitCode {
+    let stdio_backend = if command.is_empty() {
+        None
+    } else {
+        let mut parts = command;
+        let cmd = parts.remove(0);
+        Some((cmd, parts))
+    };
+
+    let built = match protect::build_protect_config(
+        profile,
+        stdio_backend.as_ref().map(|(c, a)| (c.as_str(), a.clone())),
+        url.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let cfg_file = config_path.unwrap_or_else(home::config_path);
+    let lock_file = lockfile_path.unwrap_or_else(home::lockfile_path);
+
+    if let Err(e) = protect::write_protect_config(&cfg_file, &built) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+
+    let cfg = match mcproxy::config::load_file(&cfg_file) {
+        Ok(c) => c,
+        Err(errors) => {
+            for err in errors {
+                eprintln!("{err}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let lock = match Lockfile::load_or_default(&lock_file) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    rt.block_on(async move {
+        let server = match mcproxy::transport::stdio::StdioServer::with_lockfile(cfg, lock).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let stdin = BufReader::new(tokio::io::stdin());
+        let stdout = tokio::io::stdout();
+        if let Err(e) = server.serve(stdin, stdout).await {
+            eprintln!("stdio server error: {e}");
+            return ExitCode::FAILURE;
+        }
+        ExitCode::SUCCESS
+    })
+}
+
+fn handle_init(profile: SecurityProfile, dry_run: bool) -> ExitCode {
+    let clients = mcproxy::init::discover_client_configs();
+    if clients.is_empty() {
+        eprintln!("no MCP client configs found under the current user home");
+        return ExitCode::FAILURE;
+    }
+    let mcproxy_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mcproxy"));
+    match mcproxy::init::run_init(&clients, profile, dry_run, &mcproxy_bin) {
+        Ok(report) => {
+            println!(
+                "init {}: wrote {}, backends: {:?}",
+                if dry_run { "dry-run" } else { "ok" },
+                report.config_written.display(),
+                report.backend_ids
+            );
+            if !report.clients_updated.is_empty() {
+                println!("rewrote: {:?}", report.clients_updated);
+            }
+            if !report.backups.is_empty() {
+                println!("backups: {:?}", report.backups);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

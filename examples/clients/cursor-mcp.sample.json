@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "fs": {
+      "command": "mcproxy",
+      "args": [
+        "stdio",
+        "--config",
+        "~/.mcproxy/profiles/cursor_fs.toml",
+        "--lockfile",
+        "~/.mcproxy/profiles/cursor_fs.lock"
+      ]
+    },
+    "web": {
+      "command": "mcproxy",
+      "args": [
+        "stdio",
+        "--config",
+        "~/.mcproxy/profiles/cursor_web.toml",
+        "--lockfile",
+        "~/.mcproxy/profiles/cursor_web.lock"
+      ]
+    }
+  }
+}
